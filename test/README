@@ -1,6 +1,13 @@
 
 This directory is intended for PlatformIO Test Runner and project tests.
 
+Clock & Data web interface regression tests use Node.js (no dependencies):
+
+    node --test test/clockanddata.test.cjs
+
+They cover ABA Track II encoding and LRC parity, input preservation and validation,
+and the raw/formatted form handlers. No device is required.
+
 Unit Testing is a software testing method by which individual units of
 source code, sets of one or more MCU program modules together with associated
 control data, usage procedures, and operating procedures, are tested to

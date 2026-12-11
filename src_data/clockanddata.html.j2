@@ -12,8 +12,8 @@
                             <h6 class="m-0 font-weight-bold text-primary">Send arbitrary data</h6>
                         </div>
                         <div class="card-body">
-                            <form onsubmit="return send_wiegand_raw(event)">
-                                <input id="wiegand_raw" placeholder="Raw hex:len">
+                            <form onsubmit="return send_clockanddata_raw(event)">
+                                <input id="clockanddata_raw" placeholder="Raw bits:len">
                                 <input type="submit" value="Transmit">
                             </form>
                         </div>
@@ -24,11 +24,11 @@
                             <h6 class="m-0 font-weight-bold text-primary">Send formatted data</h6>
                         </div>
                         <div class="card-body">
-                            <form onsubmit="return send_wiegand_formatted(event)">
-                                <select id="wiegand_format">
+                            <form onsubmit="return send_clockanddata_formatted(event)">
+                                <select id="clockanddata_format">
                                     <option value="Magstripe ABA track II">Magstripe ABA track II</option>
                                 </select>
-                                <input id="wiegand_cn" placeholder="Card data">
+                                <input id="clockanddata_cn" placeholder="Card data (digits and =)" required pattern="[0-9=]+">
                                 <input type="submit" value="Transmit">
                             </form>
                         </div>

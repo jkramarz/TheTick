@@ -151,29 +151,31 @@ function decodeClockAndData(rawData, bitLength) {
 
 
 function encodeClockAndData(format, cardData) {
-  //     let bitLength;
-  //     let binaryData;
-
-  switch (format) {
-    //         case "Magstripe ABA track II":
-    //         bitLength = 26;
-    //         binaryData = facilityCode.toString(2).padStart(8, '0') + cardNumber.toString(2).padStart(16, '0');
-    //         break;
-    //         case "H10304":
-    //         bitLength = 37;
-    //         binaryData = facilityCode.toString(2).padStart(16, '0') + cardNumber.toString(2).padStart(19, '0');
-    //         break;
-    //         case "H800002":
-    //         bitLength = 46;
-    //         binaryData = facilityCode.toString(2).padStart(14, '0') + cardNumber.toString(2).padStart(30, '0');
-    //         break;
-    default:
-      return { error: "Unsupported format" };
+  if (format !== "Magstripe ABA track II") {
+    return { error: "Unsupported format" };
   }
 
-  //     let { evenParity, oddParity } = calculateWiegandParity(parseInt(binaryData, 2).toString(16), bitLength);
-  //     let encodedData = evenParity.toString() + binaryData + oddParity.toString();
-  //     return parseInt(encodedData, 2).toString(16).toUpperCase() + ":" + bitLength.toString(10);
+  if (typeof cardData !== "string" || cardData.length === 0 || /[^0-9=]/.test(cardData)) {
+    return { error: "Card data must contain digits and optional = separators" };
+  }
+
+  function encode_character(value) {
+    // Track II sends the four data bits least significant bit first, then odd parity.
+    let bits = value.toString(2).padStart(4, '0').split('').reverse().join('');
+    let ones_count = bits.split('1').length - 1;
+    return bits + (ones_count % 2 === 0 ? '1' : '0');
+  }
+
+  let encodedData = "0000000000";
+  let lrc = 0;
+  // Include start (;) and end (?) sentinels in the LRC, excluding character parity.
+  for (const character of ";" + cardData + "?") {
+    let value = character.charCodeAt(0) & 0x0f;
+    lrc ^= value;
+    encodedData += encode_character(value);
+  }
+  encodedData += encode_character(lrc) + "0000000000";
+  return encodedData + ":" + encodedData.length;
 }
 
 
@@ -185,25 +187,25 @@ function send_clockanddata(data) {
 
 function send_clockanddata_raw(event) {
   event.preventDefault();
-  let wiegand_raw = $("#wiegand_raw")[0].value;
-  send_wiegand(wiegand_raw);
+  let clockanddata_raw = $("#clockanddata_raw")[0].value;
+  send_clockanddata(clockanddata_raw);
 
   return false;
 }
 
 function send_clockanddata_formatted(event) {
   event.preventDefault();
-  let wiegand_format = $("#wiegand_format")[0].value;
-  let wiegand_fc = parseInt($("#wiegand_fc")[0].value, 10);
-  let wiegand_cn = parseInt($("#wiegand_cn")[0].value, 10);
+  let format = $("#clockanddata_format")[0].value;
+  // Keep the text intact so leading zeros and long card numbers are preserved.
+  let cardData = $("#clockanddata_cn")[0].value;
+  let encodedData = encodeClockAndData(format, cardData);
 
-  let wiegand_raw = encodeWiegand(
-    wiegand_format,
-    wiegand_fc,
-    wiegand_cn
-  );
+  if (encodedData.error) {
+    alert(encodedData.error);
+    return false;
+  }
 
-  send_wiegand(wiegand_raw);
+  send_clockanddata(encodedData);
 
   return false;
 }
