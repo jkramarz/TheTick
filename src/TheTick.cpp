@@ -157,7 +157,17 @@ void append_log(String facility, String text) {
 
 void showAddress()
 {
-  display_line(2, false, String("IP: ") + WiFi.localIP().toString());
+#ifdef USE_WIFI
+  if (WiFi.getMode() == WIFI_AP) {
+    display_line(2, false, String("IP: ") + WiFi.softAPIP().toString());
+  } else if (WiFi.getMode() == WIFI_STA && WiFi.status() == WL_CONNECTED) {
+    display_line(2, false, String("IP: ") + WiFi.localIP().toString());
+  } else {
+    display_line(2, false, "WiFi unavailable");
+  }
+#else
+  display_line(2, false, "WiFi unavailable");
+#endif
 }
 
 void IRAM_ATTR resetConfig(void) {
