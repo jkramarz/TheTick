@@ -208,6 +208,8 @@ Schematics for revision 0.2B:
 
 Both designs were verfied to work just fine, so I'd recommend assembling using whatever is available.
 
+Revision 0.2C uses the 0.2B converter with a revised reverse-polarity stage. Q1 is a PMV450ENEA in the supply return. D1 (BZX384-B10) clamps its gate voltage, with the cathode on the gate and the anode on the source. R5 (12 kΩ) limits clamp current. This revision awaits bench verification with the supply reported in [issue #22](https://github.com/jkramarz/TheTick/issues/22).
+
 Maximum voltage if further limited by voltage rating of installed capacitor and polyfuse, but components from the BOM are sufficient to safely run it with 24V-powered long-range readers.
 
 ### Battery operation
