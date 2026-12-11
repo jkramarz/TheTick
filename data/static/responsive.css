@@ -1,0 +1,72 @@
+/* Keep wide tables, graph canvases and editor lines inside the content area. */
+#wrapper #content-wrapper,
+.card-body,
+.card-body .col {
+  min-width: 0;
+}
+
+.sidebar {
+  flex-shrink: 0;
+}
+
+.oldschoolGraph {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.CodeMirror {
+  max-width: 100%;
+}
+
+.dashboard-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  border: 1px solid #444;
+  padding: 5px;
+  background-color: #eee;
+}
+
+.dashboard-controls label {
+  margin-bottom: 0;
+}
+
+.dashboard-controls input[type="number"] {
+  min-width: 0;
+  flex: 1 1 8rem;
+  max-width: 100%;
+}
+
+@media (max-width: 767.98px) {
+  #content .container-fluid {
+    padding-left: 1rem;
+    padding-right: 1rem;
+  }
+
+  .card-body {
+    padding: 1rem;
+  }
+
+  .card-body form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .card-body form input,
+  .card-body form select {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .card-body form input:not([type="submit"]),
+  .card-body form select {
+    flex: 1 1 12rem;
+  }
+
+  .card-header {
+    overflow-wrap: anywhere;
+  }
+}
