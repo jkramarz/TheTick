@@ -87,10 +87,9 @@ void ble_init(void){
   cardCharacteristic->setCallbacks(&chrCallbacks);
   cardCharacteristic->setValue("0000:0");
 
-  // Start the service
-  pService->start();
-
-  // Start advertising
+  // Start advertising. Since NimBLE-Arduino 2.4 the GATT server (and all its
+  // services) is started automatically when advertising begins, so there is
+  // no need to start the service explicitly.
   NimBLEAdvertising *pAdvertising = NimBLEDevice::getAdvertising();
   pAdvertising->setName(dhcp_hostname.c_str());
   pAdvertising->addServiceUUID(
