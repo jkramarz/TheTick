@@ -51,6 +51,9 @@ characteristic=beb5483e-36e1-4688-b7f5-ea07361baaaa
 passkey=123456
 
 [osdp]
+; LAB ONLY: true stores usable keys, card credentials and PINs in plaintext.
+; Anyone who can access device storage or the audit download can use them.
+audit_secrets=false
 pin_de=7
 pin_re=10
 pin_rx=20
@@ -58,5 +61,15 @@ pin_tx=21
 baudrate=115200
 terminator=false
 address=101
+; security: plaintext | scbk | install | enforce
+;  install = PD accepts provisioning over the public default key (SCBK-D)
+;  enforce = secure channel required, SCBK-D/plaintext refused
+;  empty   = derived (scbk set -> scbk; PD without key -> install, CP -> plaintext)
+security=
 scbk=
 mk=
+; PD-mode identity impersonated by The Tick (decimal)
+vendor_code=31337
+model=153
+serial_number=16909060
+firmware_version=168496141

@@ -22,6 +22,9 @@
 #include "HardwareSerial.h"
 #include "tick_default_config.h"
 #include "tick_utils.h"
+#ifdef USE_OSDP
+#include "tick_osdp.h"
+#endif
 
 char log_name[CONFIG_VAR_LENGTH];
 
@@ -41,7 +44,16 @@ int clockanddata_pulse_width;
 int osdp_pin_term = PIN_TERM_DEFAULT;
 int osdp_pin_de, osdp_pin_re, osdp_pin_rx, osdp_pin_tx;
 int osdp_baudrate, osdp_address;
+char osdp_security[CONFIG_VAR_LENGTH];
+enum osdp_security_mode osdp_security_mode = osdp_sec_plaintext;
+// PD identity defaults (previous hardcoded pd_info values); overridable
+// in config so Tick-as-PD can impersonate a specific reader model.
+int osdp_vendor_code = 31337;
+int osdp_model = 153;
+int osdp_serial_number = 0x01020304;
+int osdp_firmware_version = 0x0A0B0C0D;
 bool osdp_terminator;
+bool osdp_audit_secrets = false;
 HardwareSerial* osdp_serial = &Serial1;
 char osdp_scbk[CONFIG_PASSWORD_LENGTH], osdp_mk[CONFIG_PASSWORD_LENGTH];
 
@@ -71,17 +83,28 @@ byte syslog_priority;
 bool loadConfig(const char* filename) {
   const size_t bufferLen = 80;
   char buffer[bufferLen];
+#ifdef USE_OSDP
+  osdp_audit_secrets = false;
+#endif
 
   output_debug_string(String("Reading config ") + filename + " START");
 
   SPIFFSIniFile ini(filename);
   if (!ini.open()) {
+#ifdef USE_OSDP
+    if (strcmp(filename, CONFIG_FILE) == 0 && !osdp_clear_secret_audit())
+      output_debug_string("OSDP audit: failed to remove disabled audit file");
+#endif
     output_debug_string("Config file not present");
     return false;
   }
 
   if (!ini.validate(buffer, bufferLen)) {
     ini.close();
+#ifdef USE_OSDP
+    if (strcmp(filename, CONFIG_FILE) == 0 && !osdp_clear_secret_audit())
+      output_debug_string("OSDP audit: failed to remove disabled audit file");
+#endif
     output_debug_string("Config file invalid");
     return false;
   }
@@ -131,6 +154,10 @@ ini.getValue("osdp", "pin_rx", buffer, bufferLen, osdp_pin_rx);
 ini.getValue("osdp", "pin_tx", buffer, bufferLen, osdp_pin_tx);
 
 #ifdef USE_OSDP
+  ini.getValue("osdp", "audit_secrets", buffer, bufferLen, osdp_audit_secrets);
+  if (strcmp(filename, CONFIG_FILE) == 0 && !osdp_audit_secrets &&
+      !osdp_clear_secret_audit())
+    output_debug_string("OSDP audit: failed to remove disabled audit file");
   if (strcasecmp(t_tick_mode, "OSDP_PD") == 0) {
     current_tick_mode = tick_mode_osdp_pd;
   }
@@ -154,6 +181,30 @@ ini.getValue("osdp", "pin_tx", buffer, bufferLen, osdp_pin_tx);
                CONFIG_PASSWORD_LENGTH);
   ini.getValue("osdp", "mk", buffer, bufferLen, osdp_mk,
                CONFIG_PASSWORD_LENGTH);
+
+  ini.getValue("osdp", "security", buffer, bufferLen, osdp_security,
+               CONFIG_VAR_LENGTH);
+  ini.getValue("osdp", "vendor_code", buffer, bufferLen, osdp_vendor_code);
+  ini.getValue("osdp", "model", buffer, bufferLen, osdp_model);
+  ini.getValue("osdp", "serial_number", buffer, bufferLen,
+               osdp_serial_number);
+  ini.getValue("osdp", "firmware_version", buffer, bufferLen,
+               osdp_firmware_version);
+
+  if (strcasecmp(osdp_security, "install") == 0) {
+    osdp_security_mode = osdp_sec_install;
+  } else if (strcasecmp(osdp_security, "enforce") == 0) {
+    osdp_security_mode = osdp_sec_enforce;
+  } else if (strcasecmp(osdp_security, "scbk") == 0) {
+    osdp_security_mode = osdp_sec_scbk;
+  } else if (strcasecmp(osdp_security, "plaintext") == 0) {
+    osdp_security_mode = osdp_sec_plaintext;
+  } else {
+    // Derived: with a key we mean to use it; without one a PD would be in
+    // install mode under LibOSDP (resolved for real in osdp_init()).
+    osdp_security_mode = (strlen(osdp_scbk) == 32) ? osdp_sec_scbk
+                                                   : osdp_sec_plaintext;
+  }
 
 
 

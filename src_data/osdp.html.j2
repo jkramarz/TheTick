@@ -1,0 +1,139 @@
+{% with page_name="OSDP", menu_item="osdp" %}
+{% include "includes/header.html.j2" %}
+{% endwith %}
+                <!-- Begin Page Content -->
+                <div class="container-fluid">
+
+                    <h1 class="h3 mb-2 text-gray-800">OSDP interface</h1>
+
+                    <div class="card shadow mb-4">
+                        <div class="card-header py-3">
+                            <h6 class="m-0 font-weight-bold text-primary">Status &amp; security verdicts</h6>
+                        </div>
+                        <div class="card-body">
+                            <div id="osdp_status">loading…</div>
+                            <table class="table table-bordered" id="verdictTable">
+                                <thead><tr><th>Level</th><th>Check</th><th>Detail</th></tr></thead>
+                                <tbody></tbody>
+                            </table>
+                            <button class="btn btn-sm btn-primary" onclick="refresh_osdp_status()">Refresh</button>
+                            <a class="btn btn-sm btn-secondary" href="/osdp/results">Assessment results</a>
+                            <a class="btn btn-sm btn-secondary" href="/osdp/capture">Frame capture</a>
+                            <a class="btn btn-sm btn-secondary" href="/log.txt">Log</a>
+                            <button class="btn btn-sm btn-outline-danger" onclick="reset_osdp_stats()">Reset tap counters</button>
+                        </div>
+                    </div>
+
+                    <div class="card shadow mb-4" id="osdp_assess_card">
+                        <div class="card-header py-3">
+                            <h6 class="m-0 font-weight-bold text-primary">Verify the PD connected here (Tick acts as CP)</h6>
+                        </div>
+                        <div class="card-body">
+                            <p>Discovers the PD, records its secure-channel posture and sends harmless probes
+                               (STATUS, LED blink, buzzer blip, OUTPUT-NOP). Results go to
+                               <a href="/osdp/results">/osdp/results</a> and the log.</p>
+                            <button class="btn btn-primary" id="osdp_run_btn" onclick="run_osdp_assessment()">Run PD assessment</button>
+                            <span id="osdp_run_state"></span>
+                        </div>
+                    </div>
+
+                    <div class="card shadow mb-4">
+                        <div class="card-header py-3">
+                            <h6 class="m-0 font-weight-bold text-primary">PD identity &amp; capabilities</h6>
+                        </div>
+                        <div class="card-body">
+                            <div id="osdp_pd_id">loading…</div>
+                            <table class="table table-bordered" id="capsTable">
+                                <thead><tr><th>Function</th><th>Compliance level</th><th>Num items</th></tr></thead>
+                                <tbody></tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <div class="card shadow mb-4">
+                        <div class="card-header py-3">
+                            <h6 class="m-0 font-weight-bold text-primary">Manual CP commands</h6>
+                        </div>
+                        <div class="card-body">
+                            <form onsubmit="return send_osdp_cmd(event, 'led')">
+                                <label>LED reader <input id="led_reader" value="0" size="3"></label>
+                                <label>LED no <input id="led_no" value="0" size="3"></label>
+                                <label>On color (0-7) <input id="led_on" value="2" size="3"></label>
+                                <label>Off color <input id="led_off" value="0" size="3"></label>
+                                <label>Timer (100ms) <input id="led_timer" value="10" size="4"></label>
+                                <input type="submit" value="LED">
+                            </form>
+                            <form onsubmit="return send_osdp_cmd(event, 'buzzer')">
+                                <label>Reader <input id="buz_reader" value="0" size="3"></label>
+                                <label>Control <input id="buz_ctrl" value="2" size="3"></label>
+                                <label>On <input id="buz_on" value="1" size="3"></label>
+                                <label>Off <input id="buz_off" value="0" size="3"></label>
+                                <label>Repeat <input id="buz_rep" value="1" size="3"></label>
+                                <input type="submit" value="Buzzer">
+                            </form>
+                            <form onsubmit="return send_osdp_cmd(event, 'text')">
+                                <label>Reader <input id="txt_reader" value="0" size="3"></label>
+                                <label>Control <input id="txt_ctrl" value="3" size="3"></label>
+                                <label>Seconds <input id="txt_temp" value="5" size="3"></label>
+                                <label>Text <input id="txt_text" value="HELLO" size="16"></label>
+                                <input type="submit" value="Text">
+                            </form>
+                            <form onsubmit="return send_osdp_cmd(event, 'output')">
+                                <label>Output <input id="out_no" value="0" size="3"></label>
+                                <label>Control (0=NOP safe) <input id="out_ctrl" value="0" size="3"></label>
+                                <label>Timer <input id="out_timer" value="0" size="4"></label>
+                                <input type="submit" value="Output">
+                            </form>
+                            <form onsubmit="return send_osdp_cmd(event, 'status')">
+                                <label>Status type (0=local) <input id="status_type" value="0" size="3"></label>
+                                <input type="submit" value="Status query">
+                            </form>
+                            <form onsubmit="return send_osdp_cmd(event, 'mfg')">
+                                <label>Vendor code <input id="mfg_vendor" value="0" size="8"></label>
+                                <label>Command <input id="mfg_cmd" value="0" size="4"></label>
+                                <label>Data hex <input id="mfg_data" value="" size="16"></label>
+                                <input type="submit" value="Manufacturer cmd">
+                            </form>
+                        </div>
+                    </div>
+
+                    <div class="card shadow mb-4 border-danger">
+                        <div class="card-header py-3">
+                            <h6 class="m-0 font-weight-bold text-danger">Destructive commands — will change the PD</h6>
+                        </div>
+                        <div class="card-body">
+                            <p>These reprovision the connected PD. Tick requires <code>confirm=1</code> and you
+                               should know how to restore the original settings first.</p>
+                            <form onsubmit="return send_osdp_cmd(event, 'comset')">
+                                <label>New address <input id="comset_addr" value="101" size="4"></label>
+                                <label>New baud <input id="comset_baud" value="115200" size="8"></label>
+                                <label><input type="checkbox" id="comset_confirm"> I understand</label>
+                                <input type="submit" value="COMSET">
+                            </form>
+                            <form onsubmit="return send_osdp_cmd(event, 'keyset')">
+                                <label>Key (32 hex; SCBK type 1, master key type 0) <input id="keyset_key" size="34"></label>
+                                <label>Key type <input id="keyset_type" value="1" size="3"></label>
+                                <label><input type="checkbox" id="keyset_confirm"> I understand</label>
+                                <input type="submit" value="KEYSET">
+                            </form>
+                        </div>
+                    </div>
+
+                    <div class="card shadow mb-4">
+                        <div class="card-header py-3">
+                            <h6 class="m-0 font-weight-bold text-primary">Fake-PD tools (Tick acts as PD, verify the CP)</h6>
+                        </div>
+                        <div class="card-body">
+                            <p>Verdicts about the CP (SC attempts, SCBK-D use, plaintext fallback…) appear in the
+                               status card above from the tap counters. Inject a PIN:</p>
+                            <form onsubmit="return send_osdp_cmd(event, 'keypress')">
+                                <label>PIN digits <input id="pin_digits" value="1234" size="12"></label>
+                                <input type="submit" value="Send keypress">
+                            </form>
+                        </div>
+                    </div>
+
+                </div>
+{% with page_scripts=["page-osdp.js"] %}
+{% include "includes/footer.html.j2" %}
+{%- endwith -%}

@@ -16,9 +16,27 @@
 #ifndef TICK_OSDP_H
 #define TICK_OSDP_H
 
+#include <Arduino.h>
+
+void osdp_disable_transceiver(void);
+void osdp_init(void);
+void osdp_loop(void);
+
 #ifdef USE_OSDP
 
-#include <Arduino.h>
+// Sensitive plaintext evidence; callers must enforce authentication and avoid
+// caching. The file may not exist. Clearing does not guarantee flash erasure.
+const char *osdp_secret_audit_path();
+bool osdp_clear_secret_audit();
+struct OsdpAuditFailures {
+  uint32_t open;
+  uint32_t write;
+  uint32_t full;
+  uint32_t remove;
+};
+// Metadata only, since boot; counters saturate rather than wrap.
+OsdpAuditFailures osdp_secret_audit_failures();
+
 #include <osdp.hpp>
 
 void osdp_drain();
@@ -28,20 +46,40 @@ int osdp_serial_send_func(void *data, uint8_t *buf, int len);
 int osdp_serial_recv_func(void *data, uint8_t *buf, int len);
 
 void osdp_transmit_id(String sendValue, unsigned long bitcount);
+void osdp_transmit_keypress(String digits);
 
 int osdp_pd_event_handler(void *data, struct osdp_cmd *cmd);
 int osdp_cp_event_handler(void *data, int pd, struct osdp_event *event);
 
-void osdp_disable_transceiver(void);
+// --- CP-side assessment API (see docs/osdp-assessment-plan.md) ---
+int osdp_cp_cmd_led(uint8_t reader, uint8_t led_no, uint8_t on_color,
+                    uint8_t off_color, uint16_t timer_count);
+int osdp_cp_cmd_buzzer(uint8_t reader, uint8_t control, uint8_t on_count,
+                       uint8_t off_count, uint8_t rep_count);
+int osdp_cp_cmd_text(uint8_t reader, uint8_t control, uint8_t temp_time,
+                     uint8_t row, uint8_t col, const String &text);
+int osdp_cp_cmd_output(uint8_t output_no, uint8_t control_code,
+                       uint16_t timer_count);
+int osdp_cp_cmd_status(int report_type);
+int osdp_cp_cmd_mfg(uint32_t vendor_code, uint8_t command,
+                    const uint8_t *data, uint8_t len);
+int osdp_cp_cmd_comset(uint8_t address, uint32_t baud_rate);
+int osdp_cp_cmd_keyset(uint8_t key_type, const uint8_t *key16);
 
-void osdp_init(void);
+// Start the non-blocking standard PD assessment job (CP mode only).
+bool osdp_start_assessment();
+bool osdp_assessment_running();
 
-void osdp_loop(void);
+// JSON status/report for the HTTP interface. Never contains key material.
+String osdp_status_json();
+String osdp_report_json();
+String osdp_capture_dump();
+void osdp_reset_stats();
 
 #else
 
-void osdp_init(void);
-void osdp_loop(void);
+void osdp_drain() {}
+void osdp_restore() {}
 
 #endif
 #endif

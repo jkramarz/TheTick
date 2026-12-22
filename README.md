@@ -87,7 +87,7 @@ There's an USB connector on-board, that even features embedded JTAG interface, b
 | USE_WIEGAND                   | provides support for Wiegand interface sniffing and transmitting    |
 | USE_CLOCKANDDATA              | provides support for clock&data interface sniffing and transmitting |
 | USE_OSDP + USE_OSDP_PD        | provides support for OSDP Peripheral Device mode                    |
-| ~~USE_OSDP + USE_OSDP_CP~~    | ~~provides support for OSDP Control Panel mode~~                    |
+| USE_OSDP + USE_OSDP_CP        | provides support for OSDP Control Panel mode (assessment)           |
 
 ###### In Wiegand mode,
 
@@ -105,7 +105,29 @@ Support for Paxton decoding is based on samples provided by [en4rab](https://git
 ###### In OSDP Peripheral Device mode,
 
 the device enumerates and serves as a simple OSDP PD.
-Card numbers can be transmitted using HTTP and BLE interfaces for testing purposes.
+Card numbers and keypad PINs can be transmitted using HTTP and BLE interfaces for testing purposes.
+A passive tap on the RS-485 bus records what the connected CP does
+(secure-channel attempts, SCBK-D use, plaintext fallback, KEYSET/COMSET pushes),
+which the web interface summarises as verdicts about the CP.
+
+Secure-channel posture is selected with `security=` in `[osdp]` config:
+`plaintext`, `scbk`, `install` (PD accepts provisioning over the public
+default key — dangerous, warned at boot) or `enforce` (SCBK required,
+plaintext/SCBK-D refused). With no `scbk=` set, a PD derives to `install`
+and a CP to `plaintext`, as before. `KEYSET`/`COMSET` received by the PD are
+persisted to the configuration before being ACKed.
+
+###### In OSDP Control Panel mode,
+
+the device acts as a CP talking to a single configured PD and records the
+PD's identity, capabilities and secure-channel behaviour. The web interface
+(`/osdp.html`) can run a standard assessment — discovery, secure-channel
+posture, harmless STATUS/LED/BUZZER/OUTPUT-NOP probes — and submit manual
+commands. `COMSET`/`KEYSET` submissions are destructive (they reprovision
+the PD) and require explicit confirmation; restoring the original key/address
+afterwards is the operator's responsibility. See
+[docs/osdp-assessment-plan.md](docs/osdp-assessment-plan.md) and
+`tools/osdp_dissect.py` for offline capture analysis.
 
 ### Build instructions
 

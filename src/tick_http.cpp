@@ -25,6 +25,9 @@
 #include <SPIFFS.h>
 #include "tick_utils.h"
 #include "tick_http.h"
+#ifdef USE_OSDP
+#include "tick_osdp.h"
+#endif
 #include "tick_https.h"
 
 SecureWebServer server(443);
@@ -183,6 +186,12 @@ bool handleFileRead(String path) {
         path = F("/clockanddata.html");
         break;
 #endif
+#ifdef USE_OSDP
+      case tick_mode_osdp_cp:
+      case tick_mode_osdp_pd:
+        path = F("/osdp.html");
+        break;
+#endif
       default:
         path = F("/dashboard.html");
     }
@@ -305,6 +314,164 @@ void clearConfig(){
   ESP.restart();
 }
 
+#ifdef USE_OSDP
+static int osdpArgInt(const char *name, int dflt = 0) {
+  return server.hasArg(name) ? server.arg(name).toInt() : dflt;
+}
+
+static int hexNibble(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+static void handleOsdpStatus() {
+  if (basicAuthFailed()) return;
+  server.send(200, "text/json", osdp_report_json());
+}
+
+static void handleOsdpRun() {
+  if (basicAuthFailed()) return;
+  bool ok = osdp_start_assessment();
+  server.send(ok ? 200 : 400, "text/json",
+              String("{\"started\":") + (ok ? "true" : "false") + "}");
+}
+
+static void handleOsdpReset() {
+  if (basicAuthFailed()) return;
+  osdp_reset_stats();
+  server.send(200, "text/plain", "OK");
+}
+
+static void handleOsdpCapture() {
+  if (basicAuthFailed()) return;
+  server.send(200, "text/plain", osdp_capture_dump());
+}
+
+static void handleOsdpAuditDownload() {
+  server.sendHeader("Cache-Control", "no-store");
+  if (basicAuthFailed()) return;
+  const char *path = osdp_secret_audit_path();
+  File file = SPIFFS.open(path, "r");
+  if (!file) {
+    server.send(404, "text/plain", "OSDP secret audit file not found");
+    return;
+  }
+  server.sendHeader("Content-Disposition",
+                    "attachment; filename=\"osdp-secret-audit.jsonl\"");
+  server.streamFile(file, "application/json");
+  file.close();
+}
+
+static void handleOsdpAuditClear() {
+  server.sendHeader("Cache-Control", "no-store");
+  if (basicAuthFailed()) return;
+  bool existed = SPIFFS.exists(osdp_secret_audit_path());
+  if (!osdp_clear_secret_audit()) {
+    server.send(500, "text/plain", "Unable to clear OSDP secret audit file");
+    return;
+  }
+  server.send(200, "text/plain",
+              existed ? "OSDP secret audit cleared" : "OSDP secret audit was already absent");
+}
+
+static void handleOsdpCmd() {
+  if (basicAuthFailed()) return;
+  String t = server.hasArg("t") ? server.arg("t") : "";
+  int result = -100;  // -100 = not applicable in current mode
+
+  if (current_tick_mode == tick_mode_osdp_cp) {
+    if (t == "led") {
+      result = osdp_cp_cmd_led(osdpArgInt("reader"), osdpArgInt("led"),
+                               osdpArgInt("on", 2), osdpArgInt("off", 0),
+                               osdpArgInt("timer", 10));
+    } else if (t == "buzzer") {
+      result = osdp_cp_cmd_buzzer(osdpArgInt("reader"), osdpArgInt("ctrl", 2),
+                                  osdpArgInt("on", 1), osdpArgInt("off", 0),
+                                  osdpArgInt("rep", 1));
+    } else if (t == "text") {
+      result = osdp_cp_cmd_text(osdpArgInt("reader"), osdpArgInt("ctrl", 3),
+                                osdpArgInt("temp", 5), osdpArgInt("row", 1),
+                                osdpArgInt("col", 1),
+                                server.hasArg("text") ? server.arg("text") : "");
+    } else if (t == "output") {
+      result = osdp_cp_cmd_output(osdpArgInt("no"), osdpArgInt("ctrl"),
+                                  osdpArgInt("timer"));
+    } else if (t == "status") {
+      result = osdp_cp_cmd_status(osdpArgInt("type"));
+    } else if (t == "mfg") {
+      String hex = server.hasArg("data") ? server.arg("data") : "";
+      uint8_t buf[OSDP_CMD_MFG_MAX_DATALEN];
+      uint8_t n = 0;
+      bool hex_ok = (hex.length() % 2 == 0) && hex.length() / 2 <= (int)sizeof(buf);
+      if (hex_ok) {
+        for (size_t i = 0; i + 1 < hex.length(); i += 2) {
+          int a = hexNibble(hex[i]), b = hexNibble(hex[i + 1]);
+          if (a < 0 || b < 0) { hex_ok = false; break; }
+          buf[n++] = (uint8_t)((a << 4) | b);
+        }
+      }
+      if (!hex_ok) {
+        server.send(400, "text/plain", "bad data hex");
+        return;
+      }
+      result = osdp_cp_cmd_mfg((uint32_t)osdpArgInt("vendor"),
+                               (uint8_t)osdpArgInt("cmd"), buf, n);
+    } else if (t == "comset") {
+      if (!server.hasArg("confirm") || server.arg("confirm") != "1") {
+        server.send(403, "text/plain", "destructive: confirm=1 required");
+        return;
+      }
+      result = osdp_cp_cmd_comset((uint8_t)osdpArgInt("addr", osdp_address),
+                                  (uint32_t)osdpArgInt("baud", osdp_baudrate));
+    } else if (t == "keyset") {
+      if (!server.hasArg("confirm") || server.arg("confirm") != "1") {
+        server.send(403, "text/plain", "destructive: confirm=1 required");
+        return;
+      }
+      String key = server.hasArg("key") ? server.arg("key") : "";
+      if (key.length() != 32) {
+        server.send(400, "text/plain", "key must be 32 hex chars");
+        return;
+      }
+      uint8_t kb[16];
+      bool ok = true;
+      for (int i = 0; i < 16; i++) {
+        int a = hexNibble(key[i * 2]), b = hexNibble(key[i * 2 + 1]);
+        if (a < 0 || b < 0) { ok = false; break; }
+        kb[i] = (uint8_t)((a << 4) | b);
+      }
+      if (!ok) {
+        server.send(400, "text/plain", "key must be hex");
+        return;
+      }
+      result = osdp_cp_cmd_keyset((uint8_t)osdpArgInt("keytype", 1), kb);
+      memset(kb, 0, sizeof(kb));
+    }
+  } else if (current_tick_mode == tick_mode_osdp_pd) {
+    if (t == "keypress") {
+      String digits = server.hasArg("digits") ? server.arg("digits") : "";
+      osdp_transmit_keypress(digits);
+      result = 0;
+    }
+  }
+
+  if (result == -100) {
+    server.send(400, "text/plain", "unknown cmd or not CP/PD mode");
+    return;
+  }
+  String json = "{\"result\":" + String(result) + "}";
+  server.send(200, "text/json", json);
+}
+
+static void handleOsdpResults() {
+  if (basicAuthFailed()) return;
+  // Historical results may contain secrets; only generate fresh reports.
+  server.send(200, "text/json", osdp_report_json());
+}
+#endif
+
 
 void http_init(void){
 
@@ -319,6 +486,16 @@ void http_init(void){
   server.on("/disabledos", HTTP_GET, handleDisableDoS);
   server.on("/txid", HTTP_GET, handleTxId);
   server.on("/clear", HTTP_GET, clearConfig);
+#ifdef USE_OSDP
+  server.on("/osdp/status", HTTP_GET, handleOsdpStatus);
+  server.on("/osdp/run", HTTP_GET, handleOsdpRun);
+  server.on("/osdp/cmd", HTTP_POST, handleOsdpCmd);
+  server.on("/osdp/results", HTTP_GET, handleOsdpResults);
+  server.on("/osdp/capture", HTTP_GET, handleOsdpCapture);
+  server.on("/osdp/resetstats", HTTP_GET, handleOsdpReset);
+  server.on("/osdp/audit", HTTP_GET, handleOsdpAuditDownload);
+  server.on("/osdp/audit/clear", HTTP_POST, handleOsdpAuditClear);
+#endif
 
   // list directory
   server.on("/list", HTTP_GET, handleFileList);

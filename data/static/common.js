@@ -32,6 +32,9 @@ function get_version_info() {
         if (configuration['features'].indexOf('clockanddata') == -1)
             remove_menu_option('mode_clockanddata');
 
+        if (configuration['features'].indexOf('osdp') == -1)
+            remove_menu_option('mode_osdp');
+
         if (configuration['features'].indexOf('ota_http') == -1)
             remove_menu_option('update');
 
@@ -39,7 +42,7 @@ function get_version_info() {
             $('#menu_current_mode')[0].innerHTML = "Wiegand";
         if (configuration['mode'] == 'clockanddata')
             $('#menu_current_mode')[0].innerHTML = "Clock&amp;Data";
-        if (configuration['mode'] == 'osdp')
+        if (configuration['mode'] == 'osdp' || configuration['mode'] == 'osdp_cp' || configuration['mode'] == 'osdp_pd')
             $('#menu_current_mode')[0].innerHTML = "OSDP";
 
         $('#menu_version')[0].innerHTML = configuration['version'];

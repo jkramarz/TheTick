@@ -85,6 +85,7 @@ extern int osdp_pin_re;
 extern int osdp_pin_rx;
 extern int osdp_pin_tx;
 extern bool osdp_terminator;
+extern bool osdp_audit_secrets;
 #ifdef USE_OSDP
 extern HardwareSerial *osdp_serial;
 
@@ -92,6 +93,22 @@ extern HardwareSerial *osdp_serial;
 
 extern int osdp_baudrate;
 extern int osdp_address;
+
+// OSDP secure-channel posture selected in config ([osdp] security=...).
+// Empty/unset derives from role + whether an SCBK is configured.
+enum osdp_security_mode {
+  osdp_sec_plaintext,  // no secure channel (PD: COMM_SECURITY advertised 0)
+  osdp_sec_scbk,       // secure channel with configured SCBK
+  osdp_sec_install,    // PD accepts SCBK-D provisioning handshake (danger!)
+  osdp_sec_enforce     // SCBK required, SCBK-D/plaintext refused
+};
+
+extern char osdp_security[CONFIG_VAR_LENGTH];
+extern enum osdp_security_mode osdp_security_mode;
+extern int osdp_vendor_code;
+extern int osdp_model;
+extern int osdp_serial_number;
+extern int osdp_firmware_version;
 
 extern char osdp_scbk[CONFIG_PASSWORD_LENGTH];
 extern char osdp_mk[CONFIG_PASSWORD_LENGTH];
