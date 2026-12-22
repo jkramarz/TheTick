@@ -25,13 +25,109 @@
 #include <SPIFFS.h>
 #include "tick_utils.h"
 #include "tick_http.h"
+#include "tick_https.h"
 
-WebServer server(80);
+SecureWebServer server(443);
 File fsUploadFile;
 
 #ifdef USE_OTA_HTTP
-#include <HTTPUpdateServer.h>
-HTTPUpdateServer httpUpdater;
+#include <Update.h>
+#include <StreamString.h>
+
+// The web update endpoint. This mirrors the Arduino HTTPUpdateServer, but the
+// CSRF origin check accepts both schemes, because the interface itself is now
+// served over HTTPS (the library implementation hardcodes "http://").
+static const char serverIndex[] =
+    "<!DOCTYPE html>\n"
+    "<html lang='en'>\n"
+    "<head>\n"
+    "  <meta charset='utf-8'>\n"
+    "  <meta name='viewport' content='width=device-width,initial-scale=1'/>\n"
+    "</head>\n"
+    "<body>\n"
+    "  <form method='POST' action='' enctype='multipart/form-data'>\n"
+    "    Firmware:<br>\n"
+    "    <input type='file' accept='.bin,.bin.gz' name='firmware'>\n"
+    "    <input type='submit' value='Update Firmware'>\n"
+    "  </form>\n"
+    "  <form method='POST' action='' enctype='multipart/form-data'>\n"
+    "    FileSystem:<br>\n"
+    "    <input type='file' accept='.bin,.bin.gz,.image' name='filesystem'>\n"
+    "    <input type='submit' value='Update FileSystem'>\n"
+    "  </form>\n"
+    "</body>\n"
+    "</html>";
+static const char successResponse[] = "<META http-equiv=\"refresh\" content=\"15;URL=/\">Update Success! Rebooting...";
+static const char *csrfHeaders[2] = {"Origin", "Host"};
+
+static bool updateAccepted = false;
+static String updateError;
+
+static void setUpdaterError(void) {
+  Update.printError(DBG_OUTPUT_PORT);
+  StreamString str;
+  Update.printError(str);
+  updateError = str.c_str();
+}
+
+static void handleUpdatePage(void) {
+  server.send_P(200, "text/html", serverIndex);
+}
+
+static void handleUpdateUpload(void) {
+  HTTPUpload &upload = server.upload();
+  if (upload.status == UPLOAD_FILE_START) {
+    updateError = "";
+    updateAccepted = true;
+
+    const String origin = server.header("Origin");
+    const String host = server.header("Host");
+    if (origin != String("https://") + host && origin != String("http://") + host) {
+      DBG_OUTPUT_PORT.println("Update: wrong origin received: " + origin);
+      updateError = F("Wrong origin received!");
+      updateAccepted = false;
+      return;
+    }
+
+    DBG_OUTPUT_PORT.println("Update: " + upload.filename);
+    if (upload.name == "filesystem") {
+      if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASHFS)) {
+        setUpdaterError();
+      }
+    } else {
+      const uint32_t maxSketchSpace = ESP.getFreeSketchSpace() & 0xFFFFF000;
+      if (!Update.begin(maxSketchSpace, U_FLASH)) {
+        setUpdaterError();
+      }
+    }
+  } else if (updateAccepted && upload.status == UPLOAD_FILE_WRITE && updateError.length() == 0) {
+    if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
+      setUpdaterError();
+    }
+  } else if (updateAccepted && upload.status == UPLOAD_FILE_END && updateError.length() == 0) {
+    if (!Update.end(true)) {
+      setUpdaterError();
+    }
+  } else if (updateAccepted && upload.status == UPLOAD_FILE_ABORTED) {
+    Update.end();
+  }
+  delay(0);
+}
+
+static void handleUpdatePost(void) {
+  if (!updateAccepted) {
+    server.send(200, "text/html", String(F("Update error: ")) + updateError);
+    return;
+  }
+  if (Update.hasError()) {
+    server.send(200, "text/html", String(F("Update error: ")) + updateError);
+  } else {
+    server.send(200, "text/html", successResponse);
+    delay(100);
+    server.client().stop();
+    ESP.restart();
+  }
+}
 #endif
 
 void handleTxId() {
@@ -145,6 +241,9 @@ void handleFileList() {
     if (strstr(file.path(), "/static") != NULL) {
       continue;
     }
+    if (strcmp(file.path(), TLS_KEY_FILE) == 0) {
+      continue;  // the TLS private key is never listed
+    }
 
     if (output != "[") {
       output += ",";
@@ -193,6 +292,10 @@ void handleRestart() {
   ESP.restart();
 }
 
+void handleKeyDenied() {
+  server.send(403, F("text/plain"), F("Forbidden"));
+}
+
 void clearConfig(){
   if (basicAuthFailed())
     return;
@@ -203,6 +306,12 @@ void clearConfig(){
 
 
 void http_init(void){
+
+  // TLS material: load the stored certificate or generate it on first boot
+  if (!server.prepare()) {
+    output_debug_string(F("HTTPS setup failed"));
+    return;
+  }
 
   // SERVER INIT
   server.on("/dos", HTTP_GET, handleDoS);
@@ -317,7 +426,7 @@ void http_init(void){
     "\"lcd\", " +
     #endif
 
-    "\"http\"], \"mode\": \"" + current_mode + "\"}\n";
+    "\"https\"], \"mode\": \"" + current_mode + "\"}\n";
     server.send(200, "text/json", json);
     return true;
   });
@@ -343,13 +452,22 @@ void http_init(void){
     return true;
   });
 
+  // Web firmware update endpoint. It must be registered before the catch-all
+  // static file server below, whose handler would otherwise shadow it.
+#ifdef USE_OTA_HTTP
+  server.collectHeaders(csrfHeaders, 2);
+  server.on("/update", HTTP_GET, handleUpdatePage);
+  server.on("/update", HTTP_POST, handleUpdatePost, handleUpdateUpload);  // This doesn't do authentication
+#endif
+
+  // The TLS private key must not be downloadable through the static file
+  // server (the certificate itself is public information and stays served).
+  server.on(TLS_KEY_FILE, HTTP_ANY, handleKeyDenied);
+
   server.serveStatic("/static", SPIFFS, "/static", "max-age=86400");
   server.serveStatic("/config.txt", SPIFFS, "/config.txt", "max-age=0");
   server.serveStatic("/log.txt", SPIFFS, "/log.txt", "max-age=0");
   server.serveStatic("/", SPIFFS, "/", "max-age=60");
-#ifdef USE_OTA_HTTP
-  httpUpdater.setup(&server); // This doesn't do authentication
-#endif
   server.begin();
 }
 void http_loop(void){

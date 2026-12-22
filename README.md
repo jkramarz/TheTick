@@ -61,14 +61,14 @@ Currently, the firmware can be built with following features:
 |--------------------|-------------------------------------------------------------------------------|
 | USE_BLE            | BLEKey-style Bluetooth Low Energy support                                     |
 | USE_WIFI           | ESPKey-style WiFi (hotspot or client) support                                 |
-| USE_HTTP           | HTTP user interface                                                           |
+| USE_HTTP           | HTTPS user interface (self-signed certificate generated on first boot)        |
 
 #### Firmware upgrade
 
 | build flag         | description                                                                   |
 |--------------------|-------------------------------------------------------------------------------|
 | ~~USE_OTA~~        | ~~Arduino-style over-the-air upgrade~~                                        |
-| USE_OTA_HTTP       | HTTP endpoint for upgrading firmware                                          |
+| USE_OTA_HTTP       | HTTPS endpoint for upgrading firmware                                         |
 
 There's an USB connector on-board, that even features embedded JTAG interface, but why not...
 
@@ -113,9 +113,11 @@ Open the project in [PlatformIO](https://platformio.org/) and press "Upload", th
 
 ### HTTP interface
 
-If built with *USE_HTTP* flag, the device provides a quite-eye candy, simple HTTP interface, based on almost-REST API and built using jQuery and Bootstrap.
+If built with *USE_HTTP* flag, the device provides a quite-eye candy, simple HTTPS interface, based on almost-REST API and built using jQuery and Bootstrap.
 
 ![wiegand interface screenshot](docs/img/http.png)
+
+The TLS certificate is a self-signed EC P-256 pair, generated automatically on the first boot and stored in the filesystem as `/cert.pem` and `/key.pem` (subsequent boots reuse them; unreadable or corrupt files are regenerated automatically). Since the certificate is not issued by a trusted authority, browsers will show a security warning - proceed anyway. The certificate covers the mDNS name and the interface address known at generation time. The private key never leaves the device - it is not served by the static file handler and is hidden from the file list.
 
 Currently, it offers following features:
 
@@ -148,7 +150,7 @@ There is planned a Flipper Zero client, that will be publicly released shortly a
 
 By properly configuring the build flags, the firmware can feature OTA-upgrade. BLE may need to be sacrificed to fit two copies of firmware in device flash.
 
-It is possible to use Arduino-style OTA (but I never did) or upload firmware images over HTTP endpoint, depending on the build configuration.
+It is possible to use Arduino-style OTA (but I never did) or upload firmware images over the HTTPS web interface (`/update` endpoint), depending on the build configuration.
 
 ## Configuration reset
 

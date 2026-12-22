@@ -26,12 +26,12 @@
 
 void mdns_responder_init(void) {
   if (MDNS.begin(mDNShost)) {
-    output_debug_string("Open http://" + String(mDNShost) + ".local/");
+    output_debug_string("Open https://" + String(mDNShost) + ".local/");
   } else {
     output_debug_string("Error setting up MDNS responder!");
   }
 
-  MDNS.addService("http", "tcp", 80);
+  MDNS.addService("https", "tcp", 443);
   output_debug_string("Configured MDNS service");
 }
 
