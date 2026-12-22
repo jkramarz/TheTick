@@ -119,6 +119,8 @@ If built with *USE_HTTP* flag, the device provides a quite-eye candy, simple HTT
 
 The TLS certificate is a self-signed EC P-256 pair, generated automatically on the first boot and stored in the filesystem as `/cert.pem` and `/key.pem` (subsequent boots reuse them; unreadable or corrupt files are regenerated automatically). Since the certificate is not issued by a trusted authority, browsers will show a security warning - proceed anyway. The certificate covers the mDNS name and the interface address known at generation time. The private key never leaves the device - it is not served by the static file handler and is hidden from the file list.
 
+Plain HTTP on port 80 is not served: requests to it are answered with a 301 redirect to the HTTPS address of the same host (only the path is preserved, the query string is dropped).
+
 Currently, it offers following features:
 
 * review and modification of application configuration files,

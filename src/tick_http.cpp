@@ -28,6 +28,7 @@
 #include "tick_https.h"
 
 SecureWebServer server(443);
+WebServer redirectServer(80);
 File fsUploadFile;
 
 #ifdef USE_OTA_HTTP
@@ -468,11 +469,31 @@ void http_init(void){
   server.serveStatic("/config.txt", SPIFFS, "/config.txt", "max-age=0");
   server.serveStatic("/log.txt", SPIFFS, "/log.txt", "max-age=0");
   server.serveStatic("/", SPIFFS, "/", "max-age=60");
+
+  // Plain HTTP is not served: answer every request on port 80 with a redirect
+  // to the HTTPS interface of the same host. Only the path is preserved, the
+  // query string is dropped.
+  redirectServer.enableDelay(false);
+  redirectServer.onNotFound([]() {
+    const String host = redirectServer.hostHeader();
+    if (host.length() == 0) {
+      redirectServer.send(400, F("text/plain"), F("Bad Request"));
+      return;
+    }
+    String location = String(F("https://"));
+    location += host;
+    location += redirectServer.uri();
+    redirectServer.sendHeader(F("Location"), location);
+    redirectServer.send(301, F("text/plain"), F(""));
+  });
+  redirectServer.begin();
+
   server.begin();
 }
 void http_loop(void){
     // Check for HTTP requests
   server.handleClient();
+  redirectServer.handleClient();
 }
 
 #else
