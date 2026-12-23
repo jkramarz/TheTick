@@ -119,13 +119,16 @@ persisted to the configuration before being ACKed.
 
 ###### In OSDP Control Panel mode,
 
-the device acts as a CP talking to a single configured PD and records the
+the device acts as a CP talking to a configured PD and records the
 PD's identity, capabilities and secure-channel behaviour. The web interface
 (`/osdp.html`) can run a standard assessment — discovery, secure-channel
-posture, harmless STATUS/LED/BUZZER/OUTPUT-NOP probes — and submit manual
-commands. `COMSET`/`KEYSET` submissions are destructive (they reprovision
-the PD) and require explicit confirmation; restoring the original key/address
-afterwards is the operator's responsibility. See
+posture, harmless STATUS/LED/BUZZER/OUTPUT-NOP probes — submit manual
+commands, and run a read-only bus discovery scan that maps every PD on the
+RS-485 bus (address × baud POLL/ID/CAP sweep reporting identity,
+capabilities and advertised secure-channel level). `COMSET`/`KEYSET`
+submissions are destructive (they reprovision the PD) and require explicit
+confirmation; restoring the original key/address afterwards is the
+operator's responsibility. See
 [docs/osdp-assessment-plan.md](docs/osdp-assessment-plan.md) and
 `tools/osdp_dissect.py` for offline capture analysis.
 

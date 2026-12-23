@@ -70,6 +70,16 @@ int osdp_cp_cmd_keyset(uint8_t key_type, const uint8_t *key16);
 bool osdp_start_assessment();
 bool osdp_assessment_running();
 
+// Bus discovery scan (CP mode only): read-only POLL/ID/CAP sweep over
+// addresses x baud rates. Never attempts a secure channel, never sends
+// commands that change the PD. One probe context at a time (heap-bounded).
+bool osdp_scan_start(const uint32_t *bauds, uint8_t baud_count,
+                     uint8_t addr_min, uint8_t addr_max);
+bool osdp_scan_stop();
+bool osdp_scan_running();
+// Progress + per-responder results JSON. Never contains key material.
+String osdp_scan_json();
+
 // JSON status/report for the HTTP interface. Never contains key material.
 String osdp_status_json();
 String osdp_report_json();

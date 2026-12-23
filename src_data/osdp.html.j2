@@ -37,6 +37,31 @@
                         </div>
                     </div>
 
+                    <div class="card shadow mb-4" id="osdp_scan_card">
+                        <div class="card-header py-3">
+                            <h6 class="m-0 font-weight-bold text-primary">Bus discovery scan (Tick acts as CP)</h6>
+                        </div>
+                        <div class="card-body">
+                            <p>Read-only sweep of the RS-485 bus: queries every address for its identity and
+                               capabilities (POLL/ID/CAP). No secure channel is attempted and nothing that
+                               changes a PD is sent. Findings are recorded below and in the device log.</p>
+                            <form onsubmit="return start_osdp_scan(event)">
+                                <label>Baud rates (comma separated)
+                                    <input id="scan_bauds" value="9600,19200,38400,57600,115200" size="36"></label>
+                                <label>Addresses
+                                    <input id="scan_addr_min" value="1" size="4"> –
+                                    <input id="scan_addr_max" value="126" size="4"></label>
+                                <input type="submit" value="Start scan">
+                                <button class="btn btn-sm btn-outline-danger" type="button" onclick="stop_osdp_scan()">Stop</button>
+                            </form>
+                            <span id="scan_state"></span>
+                            <table class="table table-bordered" id="scanTable">
+                                <thead><tr><th>State</th><th>Addr</th><th>Baud</th><th>Vendor</th><th>Model</th><th>Serial</th><th>Firmware</th><th>SC</th><th>CRC</th><th>Readers</th></tr></thead>
+                                <tbody></tbody>
+                            </table>
+                        </div>
+                    </div>
+
                     <div class="card shadow mb-4">
                         <div class="card-header py-3">
                             <h6 class="m-0 font-weight-bold text-primary">PD identity &amp; capabilities</h6>

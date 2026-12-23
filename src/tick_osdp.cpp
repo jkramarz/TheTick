@@ -408,13 +408,13 @@ static void assess_tick() {
 
 static String bool_json(bool b) { return b ? "true" : "false"; }
 
-static void assess_append_result(const String &line) {
+static void result_append(const char *facility, const String &line) {
   File f = SPIFFS.open("/osdp-results.txt", "a");
   if (f) {
     f.println(line);
     f.close();
   }
-  osdp_log("osdp-assess", line);
+  osdp_log(facility, line);
 }
 
 static void assess_finish() {
@@ -436,13 +436,14 @@ static void assess_finish() {
   line += ",\"pd_nak_sc_cond_rx\":" + String(tap_rx_nak_sc_cond);
   line += ",\"pd_nak_sc_unsup_rx\":" + String(tap_rx_nak_sc_unsup);
   line += ",\"security_mode\":\"" + String(security_mode_name(osdp_security_mode)) + "\"}";
-  assess_append_result(line);
+  result_append("osdp-assess", line);
 }
 
 bool osdp_start_assessment() {
-  if (current_tick_mode != tick_mode_osdp_cp || assess_step == ASSESS_WAIT_ONLINE ||
-      assess_step == ASSESS_STATUS || assess_step == ASSESS_LED ||
-      assess_step == ASSESS_BUZZER || assess_step == ASSESS_OUT_NOP)
+  if (current_tick_mode != tick_mode_osdp_cp || osdp_scan_running() ||
+      assess_step == ASSESS_WAIT_ONLINE || assess_step == ASSESS_STATUS ||
+      assess_step == ASSESS_LED || assess_step == ASSESS_BUZZER ||
+      assess_step == ASSESS_OUT_NOP)
     return false;
   assess_status_replied = assess_led_submitted = assess_buzzer_submitted =
       assess_out_submitted = assess_sc_at_start = false;
@@ -452,6 +453,299 @@ bool osdp_start_assessment() {
 
 bool osdp_assessment_running() {
   return assess_step != ASSESS_IDLE && assess_step != ASSESS_DONE;
+}
+
+// ---------------------------------------------------------------------------
+// Bus discovery scan (CP mode): read-only sweep of addresses x baud rates.
+//
+// Each probe creates its own LibOSDP CP context for one (address, baud) pair
+// and tears it down again -- one context at a time keeps heap use bounded, as
+// the plan's "batched contexts" note requires. The configured PD context is
+// NOT torn down; it simply stops being refreshed while the scan runs, because
+// both contexts share the same UART channel. Only POLL/ID/CAP discovery
+// traffic is generated: no secure channel is attempted, no actuation or
+// reprovisioning commands are sent, and the broadcast address is excluded.
+
+static void osdp_configure_uart(uint32_t baud);  // defined below
+
+enum ScanState {
+  SCAN_IDLE,
+  SCAN_SETUP,
+  SCAN_WAIT_ONLINE,
+  SCAN_DISCOVERY,
+  SCAN_FINISHED
+};
+
+struct ScanResult {
+  uint8_t addr = 0;
+  uint32_t baud = 0;
+  bool online = false;
+  bool id_seen = false;
+  uint8_t version = 0;
+  uint32_t vendor_code = 0;
+  uint32_t model = 0;
+  uint32_t serial_number = 0;
+  uint32_t firmware_version = 0;
+  uint8_t sc_level = 0;   // COMM_SECURITY capability level, 0 = not advertised
+  uint8_t crc_level = 0;  // check-character capability level, 0 = not advertised
+  uint8_t readers = 0;    // advertised reader count, 0 = not advertised
+};
+
+static const uint8_t SCAN_MAX_RESULTS = 64;
+static const uint16_t SCAN_PROBE_OFFLINE_MS = 600;
+static const uint16_t SCAN_PROBE_ONLINE_MS = 700;
+
+static enum ScanState scan_state = SCAN_IDLE;
+static uint32_t scan_bauds[5];
+static uint8_t scan_baud_count = 0;
+static uint8_t scan_baud_index = 0;
+static uint8_t scan_addr = 0;
+static uint8_t scan_addr_min = 1;
+static uint8_t scan_addr_max = 126;
+static uint32_t scan_probed = 0;
+static uint32_t scan_found = 0;
+static uint32_t scan_deadline_ms = 0;
+static uint32_t scan_started_ms = 0;
+static uint32_t scan_last_baud = 0;
+static bool scan_stopped = false;
+static osdp_t *scan_ctx = nullptr;
+static ScanResult scan_results[SCAN_MAX_RESULTS];
+static uint16_t scan_result_count = 0;
+
+static osdp_pd_info_t scan_pd_info = {
+    .name = "scan",
+    .baud_rate = -1,
+    .address = -1,
+    .flags = 0,
+    .cap = nullptr,
+    .scbk = nullptr,
+};
+
+bool osdp_scan_running() {
+  return scan_state == SCAN_SETUP || scan_state == SCAN_WAIT_ONLINE ||
+         scan_state == SCAN_DISCOVERY;
+}
+
+static bool scan_baud_allowed(uint32_t b) {
+  // OSDP standard rates; 230400 is a Tick-config extension, not a bus default.
+  return b == 9600 || b == 19200 || b == 38400 || b == 57600 || b == 115200;
+}
+
+static void scan_teardown_ctx() {
+  if (scan_ctx) {
+    osdp_cp_teardown(scan_ctx);
+    scan_ctx = nullptr;
+  }
+}
+
+static void scan_finish() {
+  scan_teardown_ctx();
+  osdp_configure_uart(osdp_baudrate);
+  scan_last_baud = 0;
+  String bauds;
+  for (uint8_t i = 0; i < scan_baud_count; i++) {
+    if (i) bauds += ",";
+    bauds += String(scan_bauds[i]);
+  }
+  result_append("osdp-scan",
+                "{\"kind\":\"scan_summary\",\"probed\":" + String(scan_probed) +
+                    ",\"found\":" + String(scan_found) + ",\"bauds\":[" + bauds +
+                    "],\"addr_min\":" + String(scan_addr_min) + ",\"addr_max\":" +
+                    String(scan_addr_max) + ",\"duration_ms\":" +
+                    String(millis() - scan_started_ms) + ",\"stopped\":" +
+                    bool_json(scan_stopped) + "}");
+  scan_state = SCAN_FINISHED;
+}
+
+static void scan_next_target() {
+  scan_teardown_ctx();
+  if (scan_addr >= scan_addr_max) {
+    scan_addr = scan_addr_min;
+    scan_baud_index++;
+    if (scan_baud_index >= scan_baud_count) {
+      scan_finish();
+      return;
+    }
+  } else {
+    scan_addr++;
+  }
+  scan_state = SCAN_SETUP;
+}
+
+static void scan_record_current(bool online) {
+  if (scan_result_count >= SCAN_MAX_RESULTS) return;
+  ScanResult &r = scan_results[scan_result_count];
+  r.addr = scan_addr;
+  r.baud = scan_bauds[scan_baud_index];
+  r.online = online;
+  if (scan_ctx) {
+    struct osdp_pd_id id = {};
+    osdp_cp_get_pd_id(scan_ctx, 0, &id);
+    r.id_seen = id.version != 0 || id.vendor_code != 0 || id.model != 0 ||
+                id.serial_number != 0 || id.firmware_version != 0;
+    r.version = id.version;
+    r.vendor_code = id.vendor_code;
+    r.model = id.model;
+    r.serial_number = id.serial_number;
+    r.firmware_version = id.firmware_version;
+    for (int fc = 1; fc < OSDP_PD_CAP_SENTINEL; fc++) {
+      struct osdp_pd_cap cap = {(uint8_t)fc, 0, 0};
+      if (osdp_cp_get_capability(scan_ctx, 0, &cap) != 0) continue;
+      if (fc == OSDP_PD_CAP_COMMUNICATION_SECURITY)
+        r.sc_level = cap.compliance_level;
+      else if (fc == 8)  // check character support (1 = CRC)
+        r.crc_level = cap.compliance_level;
+      else if (fc == OSDP_PD_CAP_READERS)
+        r.readers = cap.num_items;
+    }
+  }
+  if (!r.online && !r.id_seen) return;
+  scan_found++;
+  scan_result_count++;
+  result_append("osdp-scan",
+                "{\"kind\":\"scan_finding\",\"addr\":" + String(r.addr) +
+                    ",\"baud\":" + String(r.baud) + ",\"online\":" + bool_json(r.online) +
+                    ",\"id_seen\":" + bool_json(r.id_seen) + ",\"version\":" +
+                    String(r.version) + ",\"vendor_code\":" + String(r.vendor_code) +
+                    ",\"model\":" + String(r.model) + ",\"serial_number\":" +
+                    String(r.serial_number) + ",\"firmware_version\":" +
+                    String(r.firmware_version) + ",\"sc_level\":" +
+                    String(r.sc_level) + ",\"crc_level\":" + String(r.crc_level) +
+                    ",\"readers\":" + String(r.readers) + "}");
+}
+
+static void scan_begin_probe() {
+  uint32_t baud = scan_bauds[scan_baud_index];
+  if (baud != scan_last_baud) {
+    osdp_configure_uart(baud);
+    scan_last_baud = baud;
+  }
+  scan_pd_info.baud_rate = (int)baud;
+  scan_pd_info.address = scan_addr;
+  scan_pd_info.channel.data = nullptr;
+  scan_pd_info.channel.id = 0;
+  scan_pd_info.channel.recv = osdp_serial_recv_func;
+  scan_pd_info.channel.send = osdp_serial_send_func;
+  scan_pd_info.channel.flush = nullptr;
+  scan_ctx = osdp_cp_setup(1, &scan_pd_info);
+  if (!scan_ctx) {
+    result_append("osdp-scan",
+                  "{\"kind\":\"scan_error\",\"addr\":" + String(scan_addr) +
+                      ",\"baud\":" + String(baud) + ",\"error\":\"setup_failed\"}");
+    scan_next_target();
+    return;
+  }
+  scan_deadline_ms = millis() + SCAN_PROBE_OFFLINE_MS;
+  scan_state = SCAN_WAIT_ONLINE;
+}
+
+static void scan_tick(uint32_t now) {
+  switch (scan_state) {
+    case SCAN_SETUP:
+      scan_begin_probe();
+      break;
+    case SCAN_WAIT_ONLINE: {
+      osdp_cp_refresh(scan_ctx);
+      osdp_cp_submit_command(scan_ctx, 0, nullptr);
+      uint8_t online_mask = 0;
+      osdp_get_status_mask(scan_ctx, &online_mask);
+      if (online_mask & 0x01) {
+        scan_deadline_ms = now + SCAN_PROBE_ONLINE_MS;
+        scan_state = SCAN_DISCOVERY;
+      } else if (now >= scan_deadline_ms) {
+        scan_probed++;
+        scan_next_target();
+      }
+      break;
+    }
+    case SCAN_DISCOVERY: {
+      osdp_cp_refresh(scan_ctx);
+      osdp_cp_submit_command(scan_ctx, 0, nullptr);
+      if (now >= scan_deadline_ms) {
+        scan_record_current(true);
+        scan_probed++;
+        scan_next_target();
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+bool osdp_scan_start(const uint32_t *bauds, uint8_t baud_count,
+                     uint8_t addr_min, uint8_t addr_max) {
+  if (current_tick_mode != tick_mode_osdp_cp || osdp_scan_running() ||
+      osdp_assessment_running() || !bauds || baud_count == 0 || baud_count > 5 ||
+      addr_min < 1 || addr_max > 126 || addr_min > addr_max)
+    return false;
+  for (uint8_t i = 0; i < baud_count; i++)
+    if (!scan_baud_allowed(bauds[i])) return false;
+  for (uint8_t i = 0; i < baud_count; i++) scan_bauds[i] = bauds[i];
+  scan_baud_count = baud_count;
+  scan_baud_index = 0;
+  scan_addr_min = addr_min;
+  scan_addr_max = addr_max;
+  scan_addr = addr_min;
+  scan_probed = 0;
+  scan_found = 0;
+  scan_result_count = 0;
+  for (ScanResult &r : scan_results) r = ScanResult();
+  scan_stopped = false;
+  scan_last_baud = 0;
+  scan_started_ms = millis();
+  scan_state = SCAN_SETUP;
+  String baud_list;
+  for (uint8_t i = 0; i < baud_count; i++) {
+    if (i) baud_list += ",";
+    baud_list += String(bauds[i]);
+  }
+  result_append("osdp-scan",
+                "{\"kind\":\"scan_start\",\"bauds\":[" + baud_list +
+                    "],\"addr_min\":" + String(addr_min) + ",\"addr_max\":" +
+                    String(addr_max) + "}");
+  return true;
+}
+
+bool osdp_scan_stop() {
+  if (!osdp_scan_running()) return false;
+  scan_stopped = true;
+  scan_finish();
+  return true;
+}
+
+String osdp_scan_json() {
+  String j = "{\"running\":" + bool_json(osdp_scan_running());
+  j += ",\"stopped\":" + bool_json(scan_stopped);
+  j += ",\"bauds\":[";
+  for (uint8_t i = 0; i < scan_baud_count; i++) {
+    if (i) j += ",";
+    j += String(scan_bauds[i]);
+  }
+  j += "]";
+  j += ",\"addr_min\":" + String(scan_addr_min);
+  j += ",\"addr_max\":" + String(scan_addr_max);
+  if (osdp_scan_running()) {
+    j += ",\"current_baud\":" + String(scan_bauds[scan_baud_index]);
+    j += ",\"current_addr\":" + String(scan_addr);
+  }
+  j += ",\"probed\":" + String(scan_probed);
+  j += ",\"found\":" + String(scan_found);
+  j += ",\"duration_ms\":" + String(millis() - scan_started_ms);
+  j += ",\"results\":[";
+  for (uint16_t i = 0; i < scan_result_count; i++) {
+    const ScanResult &r = scan_results[i];
+    if (i) j += ",";
+    j += "{\"addr\":" + String(r.addr) + ",\"baud\":" + String(r.baud) +
+         ",\"online\":" + bool_json(r.online) + ",\"id_seen\":" + bool_json(r.id_seen) +
+         ",\"version\":" + String(r.version) + ",\"vendor_code\":" + String(r.vendor_code) +
+         ",\"model\":" + String(r.model) + ",\"serial_number\":" + String(r.serial_number) +
+         ",\"firmware_version\":" + String(r.firmware_version) + ",\"sc_level\":" +
+         String(r.sc_level) + ",\"crc_level\":" + String(r.crc_level) + ",\"readers\":" +
+         String(r.readers) + "}";
+  }
+  j += "]}";
+  return j;
 }
 
 // ---------------------------------------------------------------------------
@@ -662,8 +956,20 @@ int osdp_cp_event_handler(void *data, int pd_idx, struct osdp_event *event) {
         int n = card.format == OSDP_CARD_FMT_ASCII ? card.length : (card.length + 7) / 8;
         audit_secret("cardread", "rx", "observed", card.reader_no, card.format,
                      card.length, card.data, n);
+        // Feed the credential into the standard pipeline (log, BLE, LCD) in
+        // the HEX:bits grammar the Wiegand tooling expects, so a Tick acting
+        // as CP can relay what the PD under test reports.
+        if (card.format == OSDP_CARD_FMT_ASCII) {
+          String text;
+          text.reserve(card.length);
+          for (int i = 0; i < card.length; i++) text += (char)card.data[i];
+          card_read_handler(text + ":" + String(card.length));
+        } else {
+          card_read_handler(bytes_to_hex(card.data, n) + ":" + String(card.length));
+        }
+      } else {
+        osdp_log("osdp-cp", "CARDREAD ignored: length=" + String(card.length));
       }
-      osdp_log("osdp-cp", "CARDREAD received");
       break;
     }
     case OSDP_EVENT_KEYPRESS: {
@@ -838,6 +1144,7 @@ String osdp_status_json() {
   j += ",\"nak_sc_cond_rx\":" + String(tap_rx_nak_sc_cond);
   j += ",\"nak_sc_unsup_rx\":" + String(tap_rx_nak_sc_unsup);
   j += ",\"assess_running\":" + bool_json(osdp_assessment_running());
+  j += ",\"scan_running\":" + bool_json(osdp_scan_running());
 
   if (current_tick_mode == tick_mode_osdp_cp) {
     cp_refresh_state_from_masks();
@@ -947,6 +1254,16 @@ void osdp_reset_stats() {
   assess_deadline_ms = assess_offline_base = 0;
   assess_status_replied = assess_led_submitted = assess_buzzer_submitted =
       assess_out_submitted = assess_sc_at_start = false;
+  if (osdp_scan_running()) {
+    scan_stopped = true;
+    scan_finish();
+  }
+  scan_state = SCAN_IDLE;
+  scan_stopped = false;
+  scan_probed = scan_found = scan_result_count = 0;
+  scan_baud_count = scan_baud_index = 0;
+  scan_last_baud = 0;
+  for (ScanResult &r : scan_results) r = ScanResult();
 }
 
 // ---------------------------------------------------------------------------
@@ -1080,9 +1397,25 @@ void osdp_loop(void) {
   static unsigned long last_refresh_ms = 0;
   unsigned long now = millis();
   if (current_tick_mode != tick_mode_osdp_pd &&
-      current_tick_mode != tick_mode_osdp_cp)
+      current_tick_mode != tick_mode_osdp_cp) {
+    if (osdp_scan_running()) {
+      scan_stopped = true;
+      scan_finish();
+    }
     return;
-  if (now - last_refresh_ms >= 50) {
+  }
+  bool scanning = osdp_scan_running();
+  if (scanning && current_tick_mode != tick_mode_osdp_cp) {
+    // The scan is CP-only; abort it if the mode is not CP anymore.
+    scan_stopped = true;
+    scan_finish();
+    scanning = false;
+  }
+  if (scanning) {
+    scan_tick(now);
+  } else if (now - last_refresh_ms >= 50) {
+    // While scanning, the configured PD context stays idle: the probe
+    // context owns the shared UART channel for the duration of the sweep.
     last_refresh_ms = now;
     if (current_tick_mode == tick_mode_osdp_pd) {
       pd.refresh();
@@ -1096,7 +1429,7 @@ void osdp_loop(void) {
     osdp_configure_uart(pending_comset_baud);
     osdp_log("osdp-pd", "UART reconfigured to " + String(pending_comset_baud) + " baud");
   }
-  assess_tick();
+  if (!scanning) assess_tick();
 }
 
 #else

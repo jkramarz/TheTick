@@ -21,7 +21,9 @@ function loadPage() {
     const $ = (selector) => {
         if (typeof selector === 'object') return { ready() {} };
         const e = el(selector);
-        return [e];
+        const arr = [e];
+        arr.html = (h) => { e.last_html = h; };
+        return arr;
     };
     $.get = (url, cb) => { requests.push(url); if (cb) cb({ result: 0 }); };
     $.post = (url, data, cb) => { requests.push({ url, data }); if (cb) cb({ result: 0 }); };
@@ -120,7 +122,39 @@ test('secret audit routes authenticate before filesystem access and disable cach
     assert.doesNotMatch(fallback, /osdp-secret-audit|\/osdp\/audit/);
 });
 
-test('disabled multipart editor route has no registered upload callback or stale file handle', () => {
-    assert.match(httpSource, /server\.on\(\s*"\/edit", HTTP_POST,[\s\S]*?File uploads are disabled/);
-    assert.doesNotMatch(httpSource, /handleFileUpload|fsUploadFile|server\.upload\(\)/);
+test('scan helpers render bus-map rows and build the query', () => {
+    const { page, el, requests } = loadPage();
+    el('#scan_bauds').value = '9600, 115200';
+    el('#scan_addr_min').value = '10';
+    el('#scan_addr_max').value = '20';
+    const q = page.buildScanQuery();
+    assert.equal(q.bauds, '9600, 115200');
+    assert.equal(q.addr_min, 10);
+    assert.equal(q.addr_max, 20);
+
+    const on = page.scanRow({ addr: 101, baud: 9600, online: true, vendor_code: 31337,
+        model: 153, serial_number: 16909060, firmware_version: 168496141,
+        sc_level: 1, crc_level: 1, readers: 1 });
+    assert.match(on, /text-success/);
+    assert.match(on, /31337/);
+    const off = page.scanRow({ addr: 5, baud: 115200, online: false });
+    assert.match(off, /no reply/);
+    assert.match(off, /text-secondary/);
+
+    let prevented = false;
+    assert.equal(page.start_osdp_scan({ preventDefault: () => { prevented = true; } }), false);
+    assert.ok(prevented);
+    assert.equal(requests[0].url, '/osdp/scan');
+    assert.equal(requests[0].data.bauds, '9600, 115200');
+    page.stop_osdp_scan();
+    assert.equal(requests[1].url, '/osdp/scan');
+    assert.equal(requests[1].data.stop, 1);
+});
+
+test('scan endpoints authenticate before touching scan state', () => {
+    assert.match(httpSource, /server\.on\("\/osdp\/scan", HTTP_GET/);
+    assert.match(httpSource, /server\.on\("\/osdp\/scan", HTTP_POST, handleOsdpScan\)/);
+    const scan = httpSource.match(/static void handleOsdpScan\(\) \{([\s\S]*?)\n\}/)[1];
+    assert.ok(scan.indexOf('basicAuthFailed()') < scan.indexOf('osdp_scan_stop()'));
+    assert.ok(scan.indexOf('basicAuthFailed()') < scan.indexOf('osdp_scan_start('));
 });

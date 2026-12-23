@@ -470,6 +470,58 @@ static void handleOsdpResults() {
   // Historical results may contain secrets; only generate fresh reports.
   server.send(200, "text/json", osdp_report_json());
 }
+
+static void handleOsdpScan() {
+  if (basicAuthFailed()) return;
+  if (server.hasArg("stop") && server.arg("stop") == "1") {
+    bool stopped = osdp_scan_stop();
+    server.send(200, "text/json",
+                String("{\"stopped\":") + (stopped ? "true" : "false") + "}");
+    return;
+  }
+  static const uint32_t allowed_bauds[] = {9600, 19200, 38400, 57600, 115200};
+  uint32_t bauds[5];
+  uint8_t baud_count = 0;
+  String bauds_arg =
+      server.hasArg("bauds") ? server.arg("bauds")
+                             : String("9600,19200,38400,57600,115200");
+  int pos = 0;
+  while (pos < (int)bauds_arg.length()) {
+    int comma = bauds_arg.indexOf(',', pos);
+    String token = comma < 0 ? bauds_arg.substring(pos)
+                             : bauds_arg.substring(pos, comma);
+    token.trim();
+    if (token.length()) {
+      long b = token.toInt();
+      bool known = false;
+      for (uint32_t d : allowed_bauds)
+        if ((uint32_t)b == d) known = true;
+      if (!known || baud_count >= 5) {
+        server.send(400, "text/plain",
+                    "bad bauds (allowed: 9600,19200,38400,57600,115200; max 5)");
+        return;
+      }
+      bauds[baud_count++] = (uint32_t)b;
+    }
+    if (comma < 0) break;
+    pos = comma + 1;
+  }
+  if (baud_count == 0) {
+    server.send(400, "text/plain", "no baud rates given");
+    return;
+  }
+  int addr_min = server.hasArg("addr_min") ? server.arg("addr_min").toInt() : 1;
+  int addr_max = server.hasArg("addr_max") ? server.arg("addr_max").toInt() : 126;
+  if (addr_min < 1 || addr_max > 126 || addr_min > addr_max) {
+    server.send(400, "text/plain", "addr_min/addr_max must satisfy 1 <= min <= max <= 126");
+    return;
+  }
+  bool started =
+      osdp_scan_start(bauds, baud_count, (uint8_t)addr_min, (uint8_t)addr_max);
+  server.send(200, "text/json",
+              String("{\"started\":") + (started ? "true" : "false") +
+                  ",\"running\":" + (osdp_scan_running() ? "true" : "false") + "}");
+}
 #endif
 
 
@@ -495,6 +547,11 @@ void http_init(void){
   server.on("/osdp/resetstats", HTTP_GET, handleOsdpReset);
   server.on("/osdp/audit", HTTP_GET, handleOsdpAuditDownload);
   server.on("/osdp/audit/clear", HTTP_POST, handleOsdpAuditClear);
+  server.on("/osdp/scan", HTTP_GET, []() {
+    if (basicAuthFailed()) return;
+    server.send(200, "text/json", osdp_scan_json());
+  });
+  server.on("/osdp/scan", HTTP_POST, handleOsdpScan);
 #endif
 
   // list directory

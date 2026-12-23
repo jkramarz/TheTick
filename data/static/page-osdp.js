@@ -111,6 +111,56 @@ function reset_osdp_stats() {
     $.get("/osdp/resetstats", function () { refresh_osdp_status(); });
 }
 
+function buildScanQuery() {
+    const bauds = ($("#scan_bauds")[0] ? $("#scan_bauds")[0].value : "").trim();
+    return {
+        bauds: bauds.length ? bauds : "9600,19200,38400,57600,115200",
+        addr_min: intField("#scan_addr_min", 1),
+        addr_max: intField("#scan_addr_max", 126),
+    };
+}
+
+function scanRow(r) {
+    const state = r.online ? '<span class="text-success">online</span>'
+                           : '<span class="text-secondary">no reply</span>';
+    const fmt = (v) => (v === undefined || v === null || v === 0) ? "-" : v;
+    return "<tr><td>" + state + "</td><td>" + r.addr + "</td><td>" + r.baud + "</td><td>" +
+        fmt(r.vendor_code) + "</td><td>" + fmt(r.model) + "</td><td>" + fmt(r.serial_number) +
+        "</td><td>" + fmt(r.firmware_version) + "</td><td>" + fmt(r.sc_level) + "</td><td>" +
+        fmt(r.crc_level) + "</td><td>" + fmt(r.readers) + "</td></tr>";
+}
+
+function renderScan(data) {
+    const s = data || {};
+    if (s.running) {
+        $("#scan_state").html("scanning… baud=" + s.current_baud + ", addr=" + s.current_addr +
+            ", probed=" + s.probed + ", found=" + s.found);
+        setTimeout(refresh_osdp_scan, 1500);
+    } else {
+        $("#scan_state").html((s.stopped ? "stopped" : "idle") +
+            " — probed=" + (s.probed || 0) + ", found=" + (s.found || 0));
+    }
+    $("#scanTable tbody").html((s.results || []).map(scanRow).join(""));
+}
+
+function start_osdp_scan(event) {
+    event.preventDefault();
+    $.post("/osdp/scan", buildScanQuery(), function (data) {
+        $("#scan_state").html(data.started ? "scan started"
+                                           : "not started (CP mode only, or busy)");
+        if (data.started) setTimeout(refresh_osdp_scan, 1000);
+    });
+    return false;
+}
+
+function stop_osdp_scan() {
+    $.post("/osdp/scan", { stop: 1 }, function () { refresh_osdp_scan(); });
+}
+
+function refresh_osdp_scan() {
+    $.getJSON("/osdp/scan", renderScan);
+}
+
 function refresh_osdp_status() {
     $.getJSON("/osdp/status", function (data) {
         const s = data.status || {};
@@ -147,4 +197,5 @@ function refresh_osdp_status() {
 
 $(document).ready(function () {
     if ($("#osdp_status")[0]) refresh_osdp_status();
+    if ($("#scanTable")[0]) refresh_osdp_scan();
 });
