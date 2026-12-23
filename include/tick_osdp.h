@@ -83,8 +83,27 @@ String osdp_scan_json();
 // JSON status/report for the HTTP interface. Never contains key material.
 String osdp_status_json();
 String osdp_report_json();
-String osdp_capture_dump();
 void osdp_reset_stats();
+
+// Passive verbatim frame capture (both roles): a bounded rolling ring of the
+// frames the UART tap sees. Research-tool policy (maintainer decision
+// 2026-12-23): captures are verbatim -- key material or credentials on the
+// wire appear in the dump, so capture files must be handled as sensitive.
+// Download endpoints stay auth-gated like every other OSDP route.
+bool osdp_capture_start(size_t ring_bytes);  // clamped to 4..128 KiB
+bool osdp_capture_stop();                    // keep the buffer for download
+void osdp_capture_clear();                   // free buffer + counters
+bool osdp_capture_recording();
+bool osdp_capture_has_data();
+uint32_t osdp_capture_frames();
+uint32_t osdp_capture_dropped();
+uint32_t osdp_capture_bytes();
+// "<millis> TX|RX <hex>" lines -- the input format of tools/osdp_dissect.py.
+String osdp_capture_dump();
+// Standard pcap (magic 0xa1b2c3d4, v2.4), linktype 162 = DLT_USER15, the
+// private-use DLT LibOSDP uses for its own OSDP traces (OSDP_PCAP_LINK_TYPE).
+// pcap carries frame bytes only; TX/RX direction lives in the text format.
+String osdp_capture_pcap();
 
 #else
 

@@ -28,9 +28,13 @@ inferred from library state alone.
 1. Destructive checks (`KEYSET` takeover, `COMSET` redirect, raw fuzzing)
    are opt-in per run, confirm-gated in the UI, and must restore original
    state where it is known (and say loudly when restore is impossible).
-2. Key material (SCBK/MK/session keys) is **never** logged, never served
-   over HTTP/BLE, never exported in captures. Logs may carry a short key
-   fingerprint only.
+2. Key material (SCBK/MK/session keys) is never logged, never served
+   over HTTP/BLE. Logs may carry a short key fingerprint only. **Revised
+   2026-12-23 (maintainer decision):** verbatim frame capture is a
+   research-tool feature -- if key material or credentials are on the wire,
+   they appear in capture dumps and pcap exports; capture files must
+   therefore be handled as sensitive (capture endpoints stay auth-gated).
+   The opt-in secret audit file remains behind `audit_secrets=`.
 3. Authorised-testing use only (consistent with project positioning).
 4. Nothing in assessment mode may broadcast-fuzz or spray `COMSET`/`KEYSET`
    by default.
@@ -106,9 +110,12 @@ inferred from library state alone.
       read-only POLL/ID/CAP sweep, one probe context at a time (heap-
       bounded, no batching needed), configurable bauds/addr range, stop
       endpoint, findings JSONL + progress JSON + UI bus-map table
-- [ ] Passive listen-only sniffer mode + baud hunt; capture download —
-      `osdp_capture_dump()` is deliberately a stub (no payload retention);
-      use the host dissector on externally captured traffic for now
+- [x] Frame capture download — landed 2026-12-23: verbatim rolling ring
+      (4–128 KiB), text lines for the dissector + standard pcap (linktype
+      162 / DLT_USER15, LibOSDP-compatible), control endpoints + UI, per the
+      revised capture policy in the safety rules above
+- [ ] Passive listen-only sniffer role + baud hunt (Tick as a pure tap; the
+      rig's second USB-RS485 adapter covers this meanwhile)
 
 ### Phase 3 — host tooling
 - [x] `tools/osdp_dissect.py`: frame decode (header/SCB/cmd/CRC-16-ITU
@@ -132,6 +139,13 @@ inferred from library state alone.
   Plan file created; implementation starting with Phase 0 + host dissector
   (defines tap logic with tests), then firmware (tap, handlers, security
   modes, CP assessor, PD-side CP observation), HTTP endpoints + UI, builds.
+- 2026-12-23 (capture) — `osdp_capture_dump()` implemented: verbatim frame
+  ring (rolling, 4–128 KiB, oldest dropped), text export in the dissector's
+  input format + standard pcap (linktype 162 / DLT_USER15, LibOSDP-compatible;
+  Wireshark opens it but has no native OSDP dissector — field decoding stays
+  with `tools/osdp_dissect.py`), `GET/POST /osdp/capture` + UI card, and the
+  host-side `--write-pcap` re-enabled. Maintainer revised safety rule 2:
+  research-tool captures carry whatever is on the wire, secrets included.
 - 2026-12-23 — `osdp` branch rebased onto `master` (HTTPS web interface +
   port-80 redirector + NimBLE 2.6.1 fix) and the OSDP WIP squashed into
   `fa92f16`: tap parser + host dissector, PD fidelity (KEYSET/COMSET

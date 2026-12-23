@@ -161,6 +161,31 @@ function refresh_osdp_scan() {
     $.getJSON("/osdp/scan", renderScan);
 }
 
+function start_osdp_capture() {
+    $.post("/osdp/capture", { start: 1, kb: intField("#capture_kb", 32) },
+           function () { refresh_capture_status(); });
+}
+
+function stop_osdp_capture() {
+    $.post("/osdp/capture", { stop: 1 }, function () { refresh_capture_status(); });
+}
+
+function clear_osdp_capture() {
+    $.post("/osdp/capture", { clear: 1 }, function () { refresh_capture_status(); });
+}
+
+function refresh_capture_status() {
+    $.getJSON("/osdp/status", function (data) {
+        const s = (data && data.status) || {};
+        let state = "idle";
+        if (s.capture_recording) state = "recording";
+        else if (s.capture_has_data) state = "stopped";
+        $("#capture_state").html(state + " — frames=" + (s.capture_frames || 0) +
+            ", dropped=" + (s.capture_dropped || 0) + ", bytes=" + (s.capture_bytes || 0));
+        if (s.capture_recording) setTimeout(refresh_capture_status, 2000);
+    });
+}
+
 function refresh_osdp_status() {
     $.getJSON("/osdp/status", function (data) {
         const s = data.status || {};
@@ -198,4 +223,5 @@ function refresh_osdp_status() {
 $(document).ready(function () {
     if ($("#osdp_status")[0]) refresh_osdp_status();
     if ($("#scanTable")[0]) refresh_osdp_scan();
+    if ($("#capture_state")[0]) refresh_capture_status();
 });

@@ -345,8 +345,40 @@ static void handleOsdpReset() {
 }
 
 static void handleOsdpCapture() {
+  server.sendHeader("Cache-Control", "no-store");
   if (basicAuthFailed()) return;
+  // Verbatim capture export: dumps may contain credentials or key material
+  // that was on the wire (research-tool policy) -- treat downloads as sensitive.
+  if (server.hasArg("format") && server.arg("format") == "pcap") {
+    server.sendHeader("Content-Disposition",
+                      "attachment; filename=\"osdp-capture.pcap\"");
+    server.send(200, "application/octet-stream", osdp_capture_pcap());
+    return;
+  }
   server.send(200, "text/plain", osdp_capture_dump());
+}
+
+static void handleOsdpCaptureControl() {
+  if (basicAuthFailed()) return;
+  if (server.hasArg("clear") && server.arg("clear") == "1") {
+    osdp_capture_clear();
+  } else if (server.hasArg("stop") && server.arg("stop") == "1") {
+    osdp_capture_stop();
+  } else if (server.hasArg("start") && server.arg("start") == "1") {
+    size_t kb = server.hasArg("kb") ? (size_t)server.arg("kb").toInt() : 32;
+    bool ok = osdp_capture_start(kb * 1024);
+    server.send(200, "text/json",
+                String("{\"started\":") + (ok ? "true" : "false") +
+                    ",\"recording\":" + (osdp_capture_recording() ? "true" : "false") +
+                    "}");
+    return;
+  }
+  server.send(200, "text/json",
+              String("{\"recording\":") + (osdp_capture_recording() ? "true" : "false") +
+                  ",\"has_data\":" + (osdp_capture_has_data() ? "true" : "false") +
+                  ",\"frames\":" + String(osdp_capture_frames()) +
+                  ",\"dropped\":" + String(osdp_capture_dropped()) +
+                  ",\"bytes\":" + String(osdp_capture_bytes()) + "}");
 }
 
 static void handleOsdpAuditDownload() {
@@ -544,6 +576,7 @@ void http_init(void){
   server.on("/osdp/cmd", HTTP_POST, handleOsdpCmd);
   server.on("/osdp/results", HTTP_GET, handleOsdpResults);
   server.on("/osdp/capture", HTTP_GET, handleOsdpCapture);
+  server.on("/osdp/capture", HTTP_POST, handleOsdpCaptureControl);
   server.on("/osdp/resetstats", HTTP_GET, handleOsdpReset);
   server.on("/osdp/audit", HTTP_GET, handleOsdpAuditDownload);
   server.on("/osdp/audit/clear", HTTP_POST, handleOsdpAuditClear);

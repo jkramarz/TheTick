@@ -117,6 +117,12 @@ plaintext/SCBK-D refused). With no `scbk=` set, a PD derives to `install`
 and a CP to `plaintext`, as before. `KEYSET`/`COMSET` received by the PD are
 persisted to the configuration before being ACKed.
 
+In either role the RS-485 traffic can be recorded verbatim from the web
+interface (bounded rolling ring; text lines for `tools/osdp_dissect.py`, or
+standard pcap with linktype 162 / DLT_USER15 matching LibOSDP traces).
+Captures contain whatever is on the wire — credentials and key material
+included — so treat capture files as sensitive.
+
 ###### In OSDP Control Panel mode,
 
 the device acts as a CP talking to a configured PD and records the

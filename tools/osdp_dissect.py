@@ -9,9 +9,12 @@ Input formats:
 Outputs a frame listing, statistics and PASS/WARN/FAIL verdicts for the
 common OSDP attacks (plaintext downgrade, SCBK-D/install mode, plaintext
 sensitive commands, broadcast abuse, checksum downgrade, bad check bytes).
-Raw PCAP export is deliberately unavailable. With ``--scbk-stdin`` an SCBK
-can be supplied on standard input for offline MAC verification. Outputs contain
-metadata only, not captured or decrypted payloads.
+``--write-pcap`` exports frames verbatim to a standard pcap (linktype 162 =
+DLT_USER15, the private-use DLT LibOSDP uses for OSDP traces). Verbatim
+export is a research-tool feature: if secrets are on the wire they are in the
+file -- handle pcap output as sensitive. Stdout/stderr stay metadata-only.
+With ``--scbk-stdin`` an SCBK can be supplied on standard input for offline
+MAC verification.
 
 Frame/checksum rules mirror include/tick_osdp_tap.h and the pinned LibOSDP
 (osdp_phy.c / osdp_sc.c). Keep them in sync.
@@ -19,6 +22,7 @@ Frame/checksum rules mirror include/tick_osdp_tap.h and the pinned LibOSDP
 
 import argparse
 import json
+import struct
 import sys
 
 SOM = 0x53
@@ -487,8 +491,26 @@ def assess(frames):
     return stats, verdicts
 
 
+PCAP_LINK_TYPE = 162  # DLT_USER15: LibOSDP's OSDP_PCAP_LINK_TYPE (private-use range)
+
+
 def write_pcap(frames, path):
-    raise ValueError("raw PCAP export is disabled: captured payloads may contain secrets")
+    """Write frames verbatim to a standard pcap file.
+
+    Research-tool policy: captured payloads (including key material and
+    credentials, if they were on the wire) are exported as-is -- treat the
+    file as sensitive. pcap carries frame bytes only; TX/RX direction lives
+    in the Tick text capture format. Header layout mirrors libosdp's
+    utils/pcap_gen.c so Tick captures and LibOSDP traces interoperate.
+    """
+    with open(path, "wb") as fh:
+        fh.write(struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, MAX_FRAME,
+                             PCAP_LINK_TYPE))
+        for f in frames:
+            ts = f.ts_ms or 0
+            fh.write(struct.pack("<IIII", ts // 1000, (ts % 1000) * 1000,
+                                 len(f.raw), len(f.raw)))
+            fh.write(f.raw)
 
 
 def main(argv=None):
@@ -498,12 +520,12 @@ def main(argv=None):
                     help="direction for bare-hex input streams")
     ap.add_argument("--scbk-stdin", action="store_true",
                     help="read 32 hex characters from standard input (not echoed when piped)")
-    ap.add_argument("--write-pcap", help="unsupported: raw capture export is disabled")
+    ap.add_argument("--write-pcap",
+                    help="also write frames verbatim to this pcap file "
+                         "(linktype 162; may contain secrets)")
     ap.add_argument("--json", action="store_true", help="emit JSON only")
     ap.add_argument("-q", "--quiet", action="store_true")
     args = ap.parse_args(argv)
-    if args.write_pcap:
-        ap.error("raw PCAP export is disabled")
     if args.scbk_stdin and sys.stdin.isatty():
         ap.error("--scbk-stdin requires a non-interactive secure pipe")
 
@@ -527,6 +549,12 @@ def main(argv=None):
         for f in frames:
             key = f.addr & 0x7F
             sessions.setdefault(key, Session(scbk)).process(f)
+
+    if args.write_pcap:
+        write_pcap(frames, args.write_pcap)
+        if not args.quiet:
+            print("wrote %d frame(s) to %s (verbatim -- handle as sensitive)"
+                  % (len(frames), args.write_pcap))
 
     stats, verdicts = assess(frames)
     result = {"stats": {k: v for k, v in stats.items()}, "verdicts": verdicts,

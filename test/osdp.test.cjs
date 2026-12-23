@@ -158,3 +158,29 @@ test('scan endpoints authenticate before touching scan state', () => {
     assert.ok(scan.indexOf('basicAuthFailed()') < scan.indexOf('osdp_scan_stop()'));
     assert.ok(scan.indexOf('basicAuthFailed()') < scan.indexOf('osdp_scan_start('));
 });
+
+test('capture controls post the expected actions', () => {
+    const { page, el, requests } = loadPage();
+    el('#capture_kb').value = '64';
+    page.start_osdp_capture();
+    page.stop_osdp_capture();
+    page.clear_osdp_capture();
+    // status refreshes interleave as plain URL entries; keep the POSTs
+    const posts = requests.filter((r) => typeof r === 'object');
+    assert.equal(posts.length, 3);
+    assert.equal(posts[0].url, '/osdp/capture');
+    assert.equal(posts[0].data.start, 1);
+    assert.equal(posts[0].data.kb, 64);
+    assert.equal(posts[1].data.stop, 1);
+    assert.equal(posts[2].data.clear, 1);
+});
+
+test('capture endpoints authenticate and serve a pcap download', () => {
+    assert.match(httpSource, /server\.on\("\/osdp\/capture", HTTP_POST, handleOsdpCaptureControl\)/);
+    const get = httpSource.match(/static void handleOsdpCapture\(\) \{([\s\S]*?)\n\}/)[1];
+    assert.ok(get.indexOf('basicAuthFailed()') < get.indexOf('osdp_capture_dump()'));
+    assert.match(get, /application\/octet-stream/);
+    assert.match(get, /osdp-capture\.pcap/);
+    const control = httpSource.match(/static void handleOsdpCaptureControl\(\) \{([\s\S]*?)\n\}/)[1];
+    assert.ok(control.indexOf('basicAuthFailed()') < control.indexOf('osdp_capture_start('));
+});

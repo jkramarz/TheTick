@@ -62,6 +62,27 @@
                         </div>
                     </div>
 
+                    <div class="card shadow mb-4" id="osdp_capture_card">
+                        <div class="card-header py-3">
+                            <h6 class="m-0 font-weight-bold text-primary">Frame capture</h6>
+                        </div>
+                        <div class="card-body">
+                            <p>Records every structurally valid RS-485 frame verbatim into a bounded
+                               rolling ring (oldest frames are dropped when full).
+                               <b>Captures contain whatever is on the wire &mdash; credentials and key
+                               material included</b> &mdash; so handle downloads as sensitive. Text lines feed
+                               <code>tools/osdp_dissect.py</code>; the pcap uses linktype 162 (DLT_USER15,
+                               matching LibOSDP traces) and carries frame bytes only (no TX/RX direction).</p>
+                            <label>Ring size (KB) <input id="capture_kb" value="32" size="4"></label>
+                            <button class="btn btn-sm btn-primary" onclick="start_osdp_capture()">Start</button>
+                            <button class="btn btn-sm btn-outline-secondary" onclick="stop_osdp_capture()">Stop</button>
+                            <button class="btn btn-sm btn-outline-danger" onclick="clear_osdp_capture()">Clear</button>
+                            <a class="btn btn-sm btn-outline-secondary" href="/osdp/capture">Text dump</a>
+                            <a class="btn btn-sm btn-outline-secondary" href="/osdp/capture?format=pcap">pcap download</a>
+                            <span id="capture_state"></span>
+                        </div>
+                    </div>
+
                     <div class="card shadow mb-4">
                         <div class="card-header py-3">
                             <h6 class="m-0 font-weight-bold text-primary">PD identity &amp; capabilities</h6>

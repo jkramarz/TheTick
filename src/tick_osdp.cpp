@@ -241,6 +241,62 @@ static bool osdp_persist_config_kv(const char *key, const String &value) {
 }
 
 // ---------------------------------------------------------------------------
+// passive frame capture (verbatim; both roles)
+//
+// Research-tool policy (maintainer decision 2026-12-23): the capture ring
+// stores frames verbatim -- if key material or credentials are on the wire,
+// they end up in the dump. Capture files must be handled as sensitive; the
+// download endpoints stay auth-gated. The ring is a bounded rolling window:
+// when full, whole oldest records are dropped (counted in capture_dropped).
+// Record layout: [u32 millis][u16 len][u16 flags: bit0 = Tick transmitted].
+
+static const size_t CAPTURE_RING_MIN = 4 * 1024;
+static const size_t CAPTURE_RING_MAX = 128 * 1024;
+static const size_t CAPTURE_RECORD_HDR = 8;
+
+static uint8_t *capture_buf = nullptr;
+static size_t capture_cap = 0;
+static size_t capture_head = 0;
+static uint32_t capture_frames = 0;
+static uint32_t capture_dropped = 0;
+static bool capture_recording = false;
+
+static uint16_t capture_record_len(size_t off) {
+  uint16_t len = 0;
+  memcpy(&len, capture_buf + off + 4, sizeof(len));
+  return len;
+}
+
+static void capture_append(uint32_t ts_ms, bool tx, const uint8_t *frame,
+                           uint16_t len) {
+  size_t rec = CAPTURE_RECORD_HDR + len;
+  if (rec > capture_cap) {
+    capture_dropped++;
+    return;
+  }
+  if (capture_head + rec > capture_cap) {
+    // Drop whole oldest records until the new one fits.
+    size_t off = 0;
+    while (off < capture_head && capture_head - off + rec > capture_cap) {
+      size_t rs = CAPTURE_RECORD_HDR + capture_record_len(off);
+      if (off + rs > capture_head) break;  // defensive: never over-read
+      off += rs;
+      capture_dropped++;
+    }
+    memmove(capture_buf, capture_buf + off, capture_head - off);
+    capture_head -= off;
+  }
+  uint32_t ts = ts_ms;
+  uint16_t flags = tx ? 1 : 0;
+  memcpy(capture_buf + capture_head, &ts, sizeof(ts));
+  memcpy(capture_buf + capture_head + 4, &len, sizeof(len));
+  memcpy(capture_buf + capture_head + 6, &flags, sizeof(flags));
+  memcpy(capture_buf + capture_head + CAPTURE_RECORD_HDR, frame, len);
+  capture_head += rec;
+  capture_frames++;
+}
+
+// ---------------------------------------------------------------------------
 // frame tap (passive observation of everything the UART sees)
 
 static osdp_tap::Parser tap;
@@ -266,6 +322,11 @@ static void tap_frame_cb(void *ctx, bool tick_tx,
                          const osdp_tap::FrameInfo &info,
                          const uint8_t *frame, uint16_t len) {
   (void)ctx;
+  // Verbatim capture runs before the parser buffer is scrubbed: structurally
+  // valid frames only (resync noise is dropped); bad-check frames are kept as
+  // line-error/tamper evidence. Policy: captures are verbatim, secrets included.
+  if (capture_recording && capture_buf && info.valid)
+    capture_append(millis(), tick_tx, frame, len);
   // The parser supplies its mutable internal buffer and no longer needs it
   // after decoding; avoid retaining completed frame payloads in RAM.
   memset(const_cast<uint8_t *>(frame), 0, len);
@@ -1145,6 +1206,11 @@ String osdp_status_json() {
   j += ",\"nak_sc_unsup_rx\":" + String(tap_rx_nak_sc_unsup);
   j += ",\"assess_running\":" + bool_json(osdp_assessment_running());
   j += ",\"scan_running\":" + bool_json(osdp_scan_running());
+  j += ",\"capture_recording\":" + bool_json(capture_recording);
+  j += ",\"capture_has_data\":" + bool_json(capture_buf != nullptr);
+  j += ",\"capture_frames\":" + String(capture_frames);
+  j += ",\"capture_dropped\":" + String(capture_dropped);
+  j += ",\"capture_bytes\":" + String((uint32_t)capture_head);
 
   if (current_tick_mode == tick_mode_osdp_cp) {
     cp_refresh_state_from_masks();
@@ -1238,7 +1304,106 @@ String osdp_report_json() {
          ",\"verdicts\":" + verdicts_to_json() + "}";
 }
 
-String osdp_capture_dump() { return "Raw capture disabled; use status metadata.\n"; }
+// ---------------------------------------------------------------------------
+// capture control / export (policy note: see the ring section above)
+
+bool osdp_capture_start(size_t ring_bytes) {
+  if (capture_buf) return false;  // clear() first to restart
+  if (ring_bytes < CAPTURE_RING_MIN) ring_bytes = CAPTURE_RING_MIN;
+  if (ring_bytes > CAPTURE_RING_MAX) ring_bytes = CAPTURE_RING_MAX;
+  uint8_t *buf = (uint8_t *)malloc(ring_bytes);
+  if (!buf) return false;
+  capture_buf = buf;
+  capture_cap = ring_bytes;
+  capture_head = 0;
+  capture_frames = capture_dropped = 0;
+  capture_recording = true;
+  return true;
+}
+
+bool osdp_capture_stop() {
+  if (!capture_buf) return false;
+  capture_recording = false;
+  return true;
+}
+
+void osdp_capture_clear() {
+  free(capture_buf);
+  capture_buf = nullptr;
+  capture_cap = capture_head = 0;
+  capture_frames = capture_dropped = 0;
+  capture_recording = false;
+}
+
+bool osdp_capture_recording() { return capture_recording; }
+bool osdp_capture_has_data() { return capture_buf != nullptr; }
+uint32_t osdp_capture_frames() { return capture_frames; }
+uint32_t osdp_capture_dropped() { return capture_dropped; }
+uint32_t osdp_capture_bytes() { return (uint32_t)capture_head; }
+
+String osdp_capture_dump() {
+  String out;
+  out.reserve(capture_head * 2 + capture_frames * 16 + 96);
+  out += String("# TheTick OSDP capture: frames=") + String(capture_frames) +
+         " dropped=" + String(capture_dropped) +
+         (capture_recording ? " recording" : " stopped") + "\n";
+  size_t off = 0;
+  while (off + CAPTURE_RECORD_HDR <= capture_head) {
+    uint16_t len = capture_record_len(off);
+    if (off + CAPTURE_RECORD_HDR + len > capture_head) break;
+    uint32_t ts = 0;
+    uint16_t flags = 0;
+    memcpy(&ts, capture_buf + off, sizeof(ts));
+    memcpy(&flags, capture_buf + off + 6, sizeof(flags));
+    out += String(ts);
+    out += (flags & 1) ? " TX " : " RX ";
+    const uint8_t *p = capture_buf + off + CAPTURE_RECORD_HDR;
+    for (uint16_t i = 0; i < len; i++) {
+      out += c2h(p[i] >> 4);
+      out += c2h(p[i] & 0xF);
+    }
+    out += "\n";
+    off += CAPTURE_RECORD_HDR + len;
+  }
+  return out;
+}
+
+String osdp_capture_pcap() {
+  // Standard pcap; header/record layout mirrors libosdp utils/pcap_gen.c.
+  // Linktype 162 = DLT_USER15, the private-use DLT LibOSDP uses for its own
+  // OSDP packet traces (OSDP_PCAP_LINK_TYPE), so the two are interchangeable.
+  String out;
+  out.reserve(24 + capture_head + capture_frames * 16 + 32);
+  uint32_t magic = 0xa1b2c3d4;
+  uint16_t vmaj = 2, vmin = 4;
+  uint32_t zone = 0, sigfigs = 0;
+  uint32_t snaplen = osdp_tap::Parser::MAX_FRAME;
+  uint32_t linktype = 162;
+  out.concat((const uint8_t *)&magic, sizeof(magic));
+  out.concat((const uint8_t *)&vmaj, sizeof(vmaj));
+  out.concat((const uint8_t *)&vmin, sizeof(vmin));
+  out.concat((const uint8_t *)&zone, sizeof(zone));
+  out.concat((const uint8_t *)&sigfigs, sizeof(sigfigs));
+  out.concat((const uint8_t *)&snaplen, sizeof(snaplen));
+  out.concat((const uint8_t *)&linktype, sizeof(linktype));
+  size_t off = 0;
+  while (off + CAPTURE_RECORD_HDR <= capture_head) {
+    uint16_t len = capture_record_len(off);
+    if (off + CAPTURE_RECORD_HDR + len > capture_head) break;
+    uint32_t ts = 0;
+    memcpy(&ts, capture_buf + off, sizeof(ts));
+    uint32_t sec = ts / 1000;
+    uint32_t usec = (ts % 1000) * 1000;
+    uint32_t incl = len, orig = len;
+    out.concat((const uint8_t *)&sec, sizeof(sec));
+    out.concat((const uint8_t *)&usec, sizeof(usec));
+    out.concat((const uint8_t *)&incl, sizeof(incl));
+    out.concat((const uint8_t *)&orig, sizeof(orig));
+    out.concat(capture_buf + off + CAPTURE_RECORD_HDR, len);
+    off += CAPTURE_RECORD_HDR + len;
+  }
+  return out;
+}
 
 void osdp_reset_stats() {
   // Destroy and clear parser storage, including partial and completed frames.
@@ -1264,6 +1429,7 @@ void osdp_reset_stats() {
   scan_baud_count = scan_baud_index = 0;
   scan_last_baud = 0;
   for (ScanResult &r : scan_results) r = ScanResult();
+  osdp_capture_clear();
 }
 
 // ---------------------------------------------------------------------------

@@ -5,6 +5,7 @@ Run:  python -m unittest test.test_osdp_dissect -v   (from repo root)
 """
 
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -285,14 +286,29 @@ class TestDefensiveEvidence(unittest.TestCase):
             levels = {v["check"]: v["level"] for v in assess([cmd, reply])[1]}
             self.assertEqual(levels.get("pd_plaintext_command_response"), expected)
 
-    def test_metadata_and_export(self):
+    def test_metadata_and_pcap_export(self):
         from osdp_dissect import write_pcap
         marker = b"synthetic-PIN-badge-key"
-        f = parse_stream(build_frame(5, 0x75, marker), True)[0]
+        raw = build_frame(5, 0x75, marker)
+        f = parse_stream(raw, True)[0]
         f.decrypted = marker
+        # Human-readable output stays metadata-only...
         self.assertNotIn(marker.hex(), f.describe())
-        with self.assertRaises(ValueError):
-            write_pcap([f], "unsafe.pcap")
+        # ...while pcap export is verbatim (research-tool policy).
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "out.pcap")
+            write_pcap([f], path)
+            with open(path, "rb") as fh:
+                blob = fh.read()
+        magic, vmaj, vmin, zone, sig, snaplen, linktype = struct.unpack_from(
+            "<IHHiIII", blob, 0)
+        self.assertEqual(magic, 0xA1B2C3D4)
+        self.assertEqual((vmaj, vmin), (2, 4))
+        # DLT_USER15: LibOSDP's OSDP_PCAP_LINK_TYPE (private-use range)
+        self.assertEqual(linktype, 162)
+        sec, usec, incl, orig = struct.unpack_from("<IIII", blob, 24)
+        self.assertEqual((sec, usec, incl, orig), (0, 0, len(f.raw), len(f.raw)))
+        self.assertEqual(blob[40:40 + len(f.raw)], f.raw)
 
     def test_new_handshake_resets_session_and_direction(self):
         wire, _ = sc_session_frames()
@@ -306,20 +322,27 @@ class TestDefensiveEvidence(unittest.TestCase):
         self.assertEqual(next(v["level"] for v in assess(frames)[1]
                               if v["check"] == "secure_channel_used"), "INCONCLUSIVE")
 
-    def test_cli_redacts_and_refuses_raw_export(self):
+    def test_cli_metadata_output_and_verbatim_pcap(self):
         marker = b"synthetic-PIN-badge-key"
+        raw = build_frame(5, 0x75, marker)
         with tempfile.TemporaryDirectory() as directory:
             capture = os.path.join(directory, "capture.txt")
             pcap = os.path.join(directory, "out.pcap")
             with open(capture, "w") as fh:
-                fh.write("1 TX " + build_frame(5, 0x75, marker).hex() + "\n")
+                fh.write("1 TX " + raw.hex() + "\n")
             tool = os.path.join(os.path.dirname(__file__), "..", "tools", "osdp_dissect.py")
             for args in ([], ["--json"], ["--write-pcap", pcap]):
                 result = subprocess.run([sys.executable, tool, capture] + args,
                                         capture_output=True, text=True)
+                # stdout/stderr never carry the payload, even with --write-pcap
                 self.assertNotIn(marker.hex(), result.stdout + result.stderr)
                 self.assertNotIn(marker.decode(), result.stdout + result.stderr)
-            self.assertFalse(os.path.exists(pcap))
+            self.assertTrue(os.path.exists(pcap))
+            # parse_stream drops the leading mark byte; the pcap carries the
+            # frame from its SOM, exactly like the dissector's Frame.raw
+            expected = parse_stream(raw, True)[0].raw
+            with open(pcap, "rb") as fh:
+                self.assertIn(expected, fh.read())
 
     def test_rejected_default_attempt_and_bad_crc_do_not_pass(self):
         attempt = parse_stream(build_frame(5, 0x76, CP_RANDOM, scb_type=0x11,
